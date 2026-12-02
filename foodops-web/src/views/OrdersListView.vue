@@ -1,10 +1,19 @@
 <template>
   <div class="max-w-4xl mx-auto px-4 py-6">
     <div class="flex items-center justify-between mb-4">
-      <h1 class="text-2xl font-bold text-gray-800">Órdenes de hoy</h1>
+      <h1 class="text-2xl font-bold text-gray-800">{{ periodo === 'todas' ? 'Todas las órdenes' : 'Órdenes de hoy' }}</h1>
       <RouterLink to="/pos/nueva-orden" class="bg-orange-500 hover:bg-orange-600 text-white font-semibold px-4 py-2 rounded-lg text-sm transition">
         + Nueva Orden
       </RouterLink>
+    </div>
+
+    <!-- Hoy o todas las fechas (responsable, gerentes y admin) -->
+    <div v-if="puedeVerTodasLasFechas" class="inline-flex rounded-lg border border-gray-300 overflow-hidden mb-4 text-sm">
+      <button v-for="op in periodos" :key="op.value" @click="cambiarPeriodo(op.value)"
+        class="px-4 py-1.5 font-semibold transition"
+        :class="periodo === op.value ? 'bg-orange-500 text-white' : 'bg-white text-gray-600 hover:bg-gray-100'">
+        {{ op.label }}
+      </button>
     </div>
 
     <!-- Búsqueda -->
@@ -68,7 +77,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/store/index'
 import OrderCard from '@/components/OrderCard.vue'
 import api from '@/services/api'
-import { ROLES_CANCELAR_COCINA, ROLES_MARCAR_ENTREGADO, ROLES_MARCAR_LISTO, faltaResponsable, tieneRol } from '@/permisos.js'
+import { ROLES_CANCELAR_COCINA, ROLES_MARCAR_ENTREGADO, ROLES_MARCAR_LISTO, ROLES_VER_ORDENES_TODAS_FECHAS, faltaResponsable, tieneRol } from '@/permisos.js'
 import { ETIQUETAS_ESTADO, TEXTO_ASIGNA_RESPONSABLE, mensajeErrorEstado } from '@/utils/ordenes.js'
 import CancelarOrdenModal from '@/components/CancelarOrdenModal.vue'
 
@@ -78,6 +87,22 @@ const loading = ref(false)
 const tabActivo = ref('pendiente')
 const busqueda = ref('')
 let pollTimer = null
+
+// La pantalla siempre pide un periodo: "hoy" por defecto; "todas" solo
+// para responsable, gerentes y admin (el backend responde 403 a los demás).
+const puedeVerTodasLasFechas = computed(() => tieneRol(auth.user, ROLES_VER_ORDENES_TODAS_FECHAS))
+const periodo = ref('hoy')
+const periodos = [
+  { value: 'hoy', label: 'Hoy' },
+  { value: 'todas', label: 'Todas las fechas' },
+]
+function cambiarPeriodo(valor) {
+  if (periodo.value === valor) return
+  periodo.value = valor
+  ordenes.value = []
+  loading.value = true
+  fetchOrdenes().finally(() => loading.value = false)
+}
 
 const tabs = [
   { value: 'todas', label: 'Todas' },
@@ -117,8 +142,10 @@ function alCancelar(orden, data) {
 
 async function fetchOrdenes() {
   try {
-    const { data } = await api.get('/api/ordenes/')
-    ordenes.value = data
+    const pedido = periodo.value
+    const { data } = await api.get('/api/ordenes/', { params: { periodo: pedido } })
+    // Una respuesta lenta del periodo anterior no pisa la lista nueva.
+    if (pedido === periodo.value) ordenes.value = data
   } catch {}
 }
 

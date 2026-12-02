@@ -30,6 +30,12 @@ export const ROLES_CONFIRMAR_COBRO = [
 // Cancelan con motivo y contraseña, en cocina y en Órdenes (POS).
 export const ROLES_CANCELAR_COCINA = ROLES_CONFIRMAR_COBRO
 
+// core/permisos_ordenes.py: ROLES_VER_ORDENES_TODAS_FECHAS. En Órdenes
+// eligen entre las de hoy y las de todas las fechas; los demás, solo hoy.
+export const ROLES_VER_ORDENES_TODAS_FECHAS = [
+  'resp_tienda', 'gerente_punto', 'gerente_general', 'admin',
+]
+
 // ¿El rol de la sesión actual está en la lista?
 export function tieneRol(usuario, roles) {
   return !!usuario?.rol && roles.includes(usuario.rol)

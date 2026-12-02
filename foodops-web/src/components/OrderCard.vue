@@ -104,8 +104,12 @@ function getContenido(item) {
 
 const horaFormato = computed(() => {
   if (!props.orden.created_at) return ''
-  return new Date(props.orden.created_at.replace(' ', 'T') + 'Z')
-    .toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' })
+  // Fecha y hora de la orden en hora de Guatemala, el día del negocio.
+  const d = new Date(props.orden.created_at.replace(' ', 'T') + 'Z')
+  const opciones = { timeZone: 'America/Guatemala' }
+  const fecha = d.toLocaleDateString('es-GT', { ...opciones, day: '2-digit', month: '2-digit', year: 'numeric' })
+  const hora = d.toLocaleTimeString('es-GT', { ...opciones, hour: '2-digit', minute: '2-digit' })
+  return `${fecha} · ${hora}`
 })
 
 const estadoClase = computed(() => ({
