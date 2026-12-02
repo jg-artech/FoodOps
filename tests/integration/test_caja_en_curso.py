@@ -4,6 +4,9 @@ Caso real (local, 2026-12-02): la tienda tenía cajas abiertas de días
 anteriores y la de hoy. Gastos e inventario se guardaban en "la primera
 caja abierta" (una de julio), mientras Caja, el reporte y Ver Stock Hoy
 leían la de hoy: todo aparecía en Q0.00.
+
+Además: no se abre caja mientras siga abierta la de un día anterior, y esa
+caja se puede terminar de operar y cerrar pasada la medianoche.
 """
 
 import uuid
@@ -29,9 +32,12 @@ from foodops.db.models_caja import CajaDiaria, Gasto, InventarioDiario, ItemInve
 from foodops.utils import timeutils
 
 HOY = date(2026, 4, 15)
+AYER = HOY - timedelta(days=1)
 JULIO = HOY - timedelta(days=60)
 # Guatemala = UTC-6, en UTC naive.
 RELOJ_HOY_15H = datetime(2026, 4, 15, 21, 0)
+RELOJ_AYER_20H = datetime(2026, 4, 15, 2, 0)
+RELOJ_HOY_0030 = datetime(2026, 4, 15, 6, 30)
 VENTA_HOY_UTC = datetime(2026, 4, 15, 20, 30)
 
 
@@ -73,8 +79,9 @@ def datos(S):
     e = Empresa(nombre="Caja en curso Test", nit=f"TEST-CC-{uuid.uuid4().hex[:6]}")
     s.add(e)
     s.flush()
-    out = {"empresa": e.id, "punto": _tienda(s, e.id)}
+    out = {"empresa": e.id, "punto": _tienda(s, e.id), "punto_b": _tienda(s, e.id)}
     out["resp"] = _usuario(s, e.id, out["punto"], UserRol.RESP_TIENDA)
+    out["resp_b"] = _usuario(s, e.id, out["punto_b"], UserRol.RESP_TIENDA)
     out["gerente"] = _usuario(s, e.id, None, UserRol.GERENTE_GENERAL)
 
     item = ItemInventario(nombre=f"Pollo caja {uuid.uuid4().hex[:6]}", tipo="vendible",
@@ -171,3 +178,48 @@ def test_venta_gasto_e_inventario_de_hoy_aparecen_en_caja_reporte_y_stock(api, d
     finally:
         s.close()
 
+
+def test_no_se_abre_caja_con_la_de_un_dia_anterior_abierta(api, datos, S, reloj):
+    resp = _auth(datos["resp_b"])
+
+    reloj(RELOJ_AYER_20H)
+    r = api.post("/api/caja/abrir", json={"fondo_inicial": 500}, headers=resp)
+    assert r.status_code == 200, r.text
+    caja_ayer = r.json()["id"]
+
+    # Pasada la medianoche, la caja de ayer sigue abierta.
+    reloj(RELOJ_HOY_0030)
+    r = api.post("/api/caja/abrir", json={"fondo_inicial": 600}, headers=resp)
+    assert r.status_code == 409, r.text
+    assert AYER.strftime("%d/%m/%Y") in r.json()["detail"]
+
+    # La pantalla de Caja muestra la de ayer, y se sigue operando sobre ella.
+    r = api.get("/api/caja/actual", headers=resp)
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == caja_ayer
+    assert r.json()["es_de_hoy"] is False
+    assert r.json()["fecha"] == AYER.isoformat()
+    r = api.post("/api/gastos", json={"categoria": "insumos", "descripcion": "Hielo", "monto": 20},
+                 headers=resp)
+    assert r.status_code == 200, r.text
+    assert r.json()["caja_id"] == caja_ayer
+
+    # Se cierra con su inventario de cierre, que queda con la fecha de la caja.
+    r = api.post("/api/inventario/diario/cierre",
+                 json={"items": [{"item_id": datos["item"], "cantidad": 3}]}, headers=resp)
+    assert r.status_code == 200, r.text
+    assert r.json()["caja_id"] == caja_ayer
+    assert r.json()["fecha"] == AYER.isoformat()
+    r = api.post("/api/caja/cerrar", json={"efectivo_contado": 480}, headers=resp)
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == caja_ayer
+
+    # Ahora sí se abre la de hoy.
+    r = api.post("/api/caja/abrir", json={"fondo_inicial": 600}, headers=resp)
+    assert r.status_code == 200, r.text
+    s = S()
+    try:
+        assert s.get(CajaDiaria, r.json()["id"]).fecha == HOY
+        assert s.get(CajaDiaria, caja_ayer).estado == "cerrada"
+    finally:
+        s.close()

@@ -306,6 +306,24 @@ def abrir_caja(
         if existente:
             raise HTTPException(status_code=400, detail="Ya existe una caja para hoy en este punto de venta")
 
+        anterior = session.execute(
+            select(CajaDiaria)
+            .where(
+                CajaDiaria.punto_id == punto_id,
+                CajaDiaria.estado == "abierta",
+                CajaDiaria.fecha < hoy,
+            )
+            .order_by(CajaDiaria.fecha)
+        ).scalars().first()
+        if anterior:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"La caja del {anterior.fecha:%d/%m/%Y} sigue abierta. "
+                    "Ciérrela antes de abrir la de hoy."
+                ),
+            )
+
         caja = CajaDiaria(
             punto_id=punto_id,
             fecha=hoy,

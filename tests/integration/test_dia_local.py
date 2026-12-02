@@ -109,6 +109,16 @@ def _abrir_caja(api, datos, S):
         s.close()
 
 
+def _marcar_cerrada(S, datos, fecha):
+    s = S()
+    try:
+        s.execute(select(CajaDiaria).where(
+            CajaDiaria.punto_id == datos["punto"], CajaDiaria.fecha == fecha)).scalars().one().estado = "cerrada"
+        s.commit()
+    finally:
+        s.close()
+
+
 def _ventas_cierre(api, datos, fecha):
     r = api.get("/api/caja/reporte-cierre", params={"fecha": fecha.isoformat()},
                 headers=_auth(datos["resp"]))
@@ -133,6 +143,9 @@ def test_23_30_es_de_hoy_y_00_10_de_manana_en_listado_y_caja(api, datos, S, relo
     assert datos["orden_2330"] in vistas
     assert datos["orden_0010"] not in vistas
     assert _abrir_caja(api, datos, S) == HOY
+    # No se abre la caja de mañana con la de hoy abierta; esta prueba no
+    # trata del cierre, así que se marca cerrada directamente.
+    _marcar_cerrada(S, datos, HOY)
 
     # 00:20 de MAÑANA.
     reloj(RELOJ_MANANA)
