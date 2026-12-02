@@ -18,6 +18,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - El cierre de caja se bloquea si hay órdenes PENDIENTE_RECIBIR.
 - No se abre caja mientras la tienda tenga abierta una de un día anterior (409): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
 - Un vendedor no abre el cajón ni cancela ninguna orden.
+- Órdenes (POS) muestra las de hoy, con fecha y hora. Responsable, gerente de punto, gerente general y admin pueden ver todas las fechas (GET /api/ordenes/?periodo=todas; 403 para el resto). Sin periodo, el listado no filtra por fecha, porque Cocina, Cobros y el cierre de caja necesitan ver órdenes abiertas de días anteriores (2026-12-02).
 - La venta nunca depende de que el agente o la impresora funcionen.
 - Un trabajo ABRIR_CAJON caduca a los 120 segundos y se crea una sola vez por orden.
 - Cancelar una orden requiere motivo y la contraseña personal de quien cancela. El intento fallido cuenta en el bloqueo del login.
