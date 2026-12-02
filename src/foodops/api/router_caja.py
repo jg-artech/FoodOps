@@ -64,14 +64,33 @@ def _day_bounds(fecha: date) -> tuple[datetime, datetime]:
     return local_day_bounds(fecha)
 
 
-def _get_caja_abierta(session, punto_id: int) -> CajaDiaria:
-    caja = session.execute(
-        select(CajaDiaria).where(
-            CajaDiaria.punto_id == punto_id,
-            CajaDiaria.estado == "abierta",
-        )
+def _caja_en_curso(session, punto_id: int) -> Optional[CajaDiaria]:
+    """La caja con la que trabaja hoy la tienda, la misma para escribir y
+    para leer: la abierta (aunque sea de ayer y se cierre pasada la
+    medianoche) o, si no hay ninguna abierta, la de hoy ya cerrada.
+
+    Abrir caja exige cerrar antes la de un día anterior, así que solo hay
+    una abierta por tienda. Si por datos viejos hubiera varias, gana la de
+    hoy y luego la más reciente. Antes se tomaba "la primera abierta" sin
+    orden, y Postgres devolvía una de meses atrás: gastos e inventario se
+    guardaban en esa y la pantalla de Caja leía la de hoy.
+    """
+    hoy = hoy_local()
+    abiertas = session.execute(
+        select(CajaDiaria)
+        .where(CajaDiaria.punto_id == punto_id, CajaDiaria.estado == "abierta")
+        .order_by(CajaDiaria.fecha.desc(), CajaDiaria.id.desc())
+    ).scalars().all()
+    if abiertas:
+        return next((c for c in abiertas if c.fecha == hoy), abiertas[0])
+    return session.execute(
+        select(CajaDiaria).where(CajaDiaria.punto_id == punto_id, CajaDiaria.fecha == hoy)
     ).scalars().first()
-    if not caja:
+
+
+def _get_caja_abierta(session, punto_id: int) -> CajaDiaria:
+    caja = _caja_en_curso(session, punto_id)
+    if not caja or caja.estado != "abierta":
         raise HTTPException(status_code=400, detail="No hay caja abierta para este punto de venta")
     return caja
 
@@ -173,6 +192,25 @@ def _fondo_dict(f: FondoRepartidor) -> dict:
     }
 
 
+def _ventas_efectivo_cobradas(session, caja: CajaDiaria):
+    """Efectivo de ventas del día de la caja que ya entró al cuadre: órdenes
+    COBRADA y no canceladas (ver _calcular_efectivo_esperado)."""
+    day_start, day_end = _day_bounds(caja.fecha)
+    return session.execute(
+        select(func.coalesce(func.sum(TransaccionVenta.precio_venta), 0))
+        .select_from(TransaccionVenta)
+        .join(Orden, Orden.id == TransaccionVenta.orden_id)
+        .where(
+            TransaccionVenta.punto_id == caja.punto_id,
+            TransaccionVenta.metodo_pago == "efectivo",
+            TransaccionVenta.created_at >= day_start,
+            TransaccionVenta.created_at < day_end,
+            Orden.estado_cobro == ESTADO_COBRO_COBRADA,
+            Orden.estado != OrdenEstado.CANCELADO,
+        )
+    ).scalar_one()
+
+
 def _calcular_efectivo_esperado(session, caja: CajaDiaria) -> Decimal:
     day_start, day_end = _day_bounds(caja.fecha)
 
@@ -196,19 +234,7 @@ def _calcular_efectivo_esperado(session, caja: CajaDiaria) -> Decimal:
     # contar, igual que una orden PENDIENTE_RECIBIR o CANCELADA - no se
     # borran ni se tocan, solo se excluyen de la suma (INNER JOIN: sin
     # Orden asociada, la fila no entra en el resultado).
-    ventas_efectivo = session.execute(
-        select(func.coalesce(func.sum(TransaccionVenta.precio_venta), 0))
-        .select_from(TransaccionVenta)
-        .join(Orden, Orden.id == TransaccionVenta.orden_id)
-        .where(
-            TransaccionVenta.punto_id == caja.punto_id,
-            TransaccionVenta.metodo_pago == "efectivo",
-            TransaccionVenta.created_at >= day_start,
-            TransaccionVenta.created_at < day_end,
-            Orden.estado_cobro == ESTADO_COBRO_COBRADA,
-            Orden.estado != OrdenEstado.CANCELADO,
-        )
-    ).scalar_one()
+    ventas_efectivo = _ventas_efectivo_cobradas(session, caja)
 
     gastos_total = session.execute(
         select(func.coalesce(func.sum(Gasto.monto), 0)).where(Gasto.caja_id == caja.id)
@@ -355,12 +381,7 @@ def abrir_caja(
 def caja_actual(current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA))):
     session = Session()
     try:
-        caja = session.execute(
-            select(CajaDiaria).where(
-                CajaDiaria.punto_id == exigir_punto_propio(current_user),
-                CajaDiaria.fecha == hoy_local(),
-            )
-        ).scalars().first()
+        caja = _caja_en_curso(session, exigir_punto_propio(current_user))
         if not caja:
             raise HTTPException(status_code=404, detail="No hay caja registrada hoy")
 
@@ -376,7 +397,10 @@ def caja_actual(current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)))
 
         return {
             "id": caja.id,
+            "fecha": caja.fecha.isoformat(),
+            "es_de_hoy": caja.fecha == hoy_local(),
             "fondo_inicial": float(caja.fondo_inicial),
+            "ventas_efectivo": float(_ventas_efectivo_cobradas(session, caja)),
             "gastos_hoy": float(gastos_hoy),
             "fondos_entregados": float(fondos_entregados),
             "estado": caja.estado,
@@ -794,7 +818,6 @@ def listar_items_inventario(
 def _submit_inventario(session, current_user: TokenData, momento: str, body: InventarioDiarioSubmit) -> InventarioDiario:
     punto_id = exigir_punto_propio(current_user)
     caja = _get_caja_abierta(session, punto_id)
-    hoy = hoy_local()
 
     inv = session.execute(
         select(InventarioDiario).where(
@@ -806,7 +829,7 @@ def _submit_inventario(session, current_user: TokenData, momento: str, body: Inv
         inv = InventarioDiario(
             caja_id=caja.id,
             punto_id=punto_id,
-            fecha=hoy,
+            fecha=caja.fecha,
             momento=momento,
             registrado_por=current_user.user_id,
             completado=False,
@@ -862,12 +885,7 @@ def get_inventario_diario(
         raise HTTPException(status_code=400, detail="Momento inválido")
     session = Session()
     try:
-        caja = session.execute(
-            select(CajaDiaria).where(
-                CajaDiaria.punto_id == exigir_punto_propio(current_user),
-                CajaDiaria.fecha == hoy_local(),
-            )
-        ).scalars().first()
+        caja = _caja_en_curso(session, exigir_punto_propio(current_user))
         if not caja:
             return {"completado": False, "detalle": []}
 
@@ -1099,12 +1117,7 @@ def entregar_fondo_repartidor(
 def listar_fondos_repartidor(current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA))):
     session = Session()
     try:
-        caja = session.execute(
-            select(CajaDiaria).where(
-                CajaDiaria.punto_id == exigir_punto_propio(current_user),
-                CajaDiaria.fecha == hoy_local(),
-            )
-        ).scalars().first()
+        caja = _caja_en_curso(session, exigir_punto_propio(current_user))
         if not caja:
             return []
         fondos = session.execute(
