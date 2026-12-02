@@ -27,7 +27,9 @@
     <!-- Caja abierta o cerrada -->
     <div v-else class="space-y-4">
       <div class="rounded-2xl p-5 shadow text-white" :class="caja.estado === 'abierta' ? 'bg-orange-500' : 'bg-gray-500'">
-        <p class="text-sm opacity-80">Caja de hoy — {{ caja.estado === 'abierta' ? 'Abierta' : 'Cerrada' }}</p>
+        <p class="text-sm opacity-80">
+          {{ caja.es_de_hoy === false ? `Caja del ${fechaCorta(caja.fecha)}` : 'Caja de hoy' }} — {{ caja.estado === 'abierta' ? 'Abierta' : 'Cerrada' }}
+        </p>
         <p class="text-3xl font-black">{{ formatQ(caja.fondo_inicial) }}</p>
         <p class="text-xs opacity-80">fondo inicial</p>
         <div v-if="caja.estado !== 'abierta'" class="mt-3 pt-3 border-t border-white/30 flex justify-between text-sm">
@@ -36,7 +38,16 @@
         </div>
       </div>
 
+      <div v-if="caja.es_de_hoy === false && caja.estado === 'abierta'"
+        class="bg-yellow-50 border border-yellow-300 text-yellow-800 rounded-xl p-4 text-sm">
+        Esta caja es del {{ fechaCorta(caja.fecha) }} y sigue abierta. Haga el inventario de cierre y ciérrela antes de abrir la de hoy.
+      </div>
+
       <div v-if="actual" class="grid grid-cols-2 gap-3">
+        <div class="col-span-2 bg-white rounded-xl border border-gray-200 p-4 text-center">
+          <p class="text-xs text-gray-400 mb-1">Ventas en efectivo cobradas</p>
+          <p class="text-xl font-bold text-green-600">{{ formatQ(actual.ventas_efectivo ?? 0) }}</p>
+        </div>
         <div class="bg-white rounded-xl border border-gray-200 p-4 text-center">
           <p class="text-xs text-gray-400 mb-1">Gastos hoy</p>
           <p class="text-xl font-bold text-red-500">{{ formatQ(actual.gastos_hoy) }}</p>
@@ -60,9 +71,13 @@
           <div class="text-3xl mb-1">🚚</div>
           <div class="font-bold text-gray-700 text-sm">Fondos Repartidor</div>
         </RouterLink>
+        <RouterLink to="/caja/inventario/apertura" class="bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
+          <div class="text-3xl mb-1">📋</div>
+          <div class="font-bold text-gray-700 text-sm">Inventario inicial</div>
+        </RouterLink>
         <RouterLink to="/caja/inventario/cierre" class="bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
           <div class="text-3xl mb-1">📝</div>
-          <div class="font-bold text-gray-700 text-sm">Inventario</div>
+          <div class="font-bold text-gray-700 text-sm">Inventario de cierre</div>
         </RouterLink>
         <RouterLink to="/caja/stock" class="bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
           <div class="text-3xl mb-1">📊</div>
@@ -92,6 +107,12 @@ const loading = ref(true)
 const submitting = ref(false)
 const errorMsg = ref('')
 const fondoInicial = ref('')
+
+function fechaCorta(iso) {
+  if (!iso) return ''
+  const [a, m, d] = iso.split('-')
+  return `${d}/${m}/${a}`
+}
 
 async function cargar() {
   loading.value = true
