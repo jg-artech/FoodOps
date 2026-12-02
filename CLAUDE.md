@@ -16,6 +16,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Solo quien tiene permiso de ROLES_ABRIR_CAJON confirma la recepción con POST /api/ordenes/{id}/confirmar-cobro. El efectivo entra al cuadre únicamente cuando la orden está COBRADA.
 - No existe efectivo sin orden: POST /api/ordenes/transacciones/ responde 400 si metodo_pago es efectivo y no hay orden_id.
 - El cierre de caja se bloquea si hay órdenes PENDIENTE_RECIBIR.
+- No se abre caja mientras la tienda tenga abierta una de un día anterior (409): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
 - Un vendedor no abre el cajón ni cancela ninguna orden.
 - La venta nunca depende de que el agente o la impresora funcionen.
 - Un trabajo ABRIR_CAJON caduca a los 120 segundos y se crea una sola vez por orden.
@@ -120,6 +121,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Rotación de JWT_SECRET y SECRET_KEY (ver documentación de despliegue).
 
 **Pendientes**
+- Revisar en producción si alguna tienda tiene más de una caja abierta: antes de 0cb12e2 los gastos, el inventario y los fondos podían caer en una caja vieja (caso reproducido en local el 2026-12-02). Requiere permiso de Jorge para consultar producción y para corregir datos.
 - Devolución de órdenes pagadas (diseño pendiente).
 - Órdenes activas antiguas en cocina (ORD-9 de hace casi 20 días): pueden cerrarse sin responsable; falta decidir si se cierran o se cancelan.
 - Huecos en los estados de la orden: PUT /status no valida transiciones ni deja auditoría; se puede marcar entregada una orden sin pagar; POST /cancelar acepta órdenes en listo o entregado.
