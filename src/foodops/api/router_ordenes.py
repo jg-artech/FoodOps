@@ -3,7 +3,7 @@ import logging
 from collections import Counter
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import ValidationError
@@ -31,6 +31,7 @@ from foodops.core.permisos_ordenes import (
     ROLES_REASIGNAR_RESPONSABLE,
     ROLES_SOLO_IMPORTES_PROPIOS,
     ROLES_SOLO_ORDENES_DE_HOY,
+    ROLES_VER_ORDENES_TODAS_FECHAS,
 )
 from foodops.utils.timeutils import hoy_local, limites_hoy_guatemala, local_day_bounds
 from foodops.db.models import (
@@ -402,9 +403,16 @@ def listar_ordenes(
     current_user: TokenData = Depends(get_current_user),
     punto_id: Optional[int] = Query(default=None),
     estado_cobro: Optional[str] = Query(default=None),
+    periodo: Optional[Literal["hoy", "todas"]] = Query(default=None),
 ):
     """
     Listar órdenes del punto de venta del usuario autenticado.
+
+    periodo (pantalla de Órdenes): "hoy" = solo las de hoy en hora de
+    Guatemala; "todas" = todas las fechas, solo para
+    ROLES_VER_ORDENES_TODAS_FECHAS (los demás, 403). Sin periodo, el
+    listado no se filtra por fecha: Cocina, Cobros pendientes y el cierre
+    de caja necesitan ver órdenes abiertas de días anteriores.
     Solo GERENTE_GENERAL y ADMIN pueden pasar ?punto_id= para ver otra tienda,
     o quitarlo para ver todas (antes caía en silencio a la tienda propia del
     usuario en vez de "todas" - ver AUDITORIA_MULTITIENDA.md, bug reportado
@@ -426,6 +434,8 @@ def listar_ordenes(
     # ámbito es abastecimiento, no el detalle de órdenes de otra tienda).
     if punto_id is not None and current_user.rol not in ROLES_TODAS_TIENDAS:
         raise HTTPException(status_code=403, detail="No autorizado para esa tienda")
+    if periodo == "todas" and current_user.rol not in ROLES_VER_ORDENES_TODAS_FECHAS:
+        raise HTTPException(status_code=403, detail="No autorizado para ver órdenes de otras fechas")
 
     session = Session()
     try:
@@ -433,7 +443,7 @@ def listar_ordenes(
         stmt = select(Orden).order_by(Orden.created_at.desc())
         if effective_punto_id is not None:
             stmt = stmt.where(Orden.punto_id == effective_punto_id)
-        if current_user.rol in ROLES_SOLO_ORDENES_DE_HOY:
+        if current_user.rol in ROLES_SOLO_ORDENES_DE_HOY or periodo == "hoy":
             inicio, fin = limites_hoy_guatemala()
             stmt = stmt.where(Orden.created_at >= inicio, Orden.created_at < fin)
         # Para la pantalla de "Cobros pendientes": pedir solo las que

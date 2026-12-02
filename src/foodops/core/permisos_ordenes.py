@@ -34,6 +34,10 @@ ROLES_CANCELAR = ("resp_tienda", "gerente_punto", "gerente_general", "admin")
 # tienda y al día de hoy (hora de Guatemala), sin parámetro que lo cambie.
 ROLES_SOLO_ORDENES_DE_HOY = ("tomador_orden",)
 
+# Roles que pueden pedir el listado de órdenes de todas las fechas
+# (GET /api/ordenes/?periodo=todas). Los demás piden solo las de hoy.
+ROLES_VER_ORDENES_TODAS_FECHAS = ("resp_tienda", "gerente_punto", "gerente_general", "admin")
+
 # Roles que en el listado de órdenes solo ven el importe (total) de las
 # órdenes que ellos mismos tomaron; en las demás de su tienda, total = null y
 # total_oculto = true. Evita que el vendedor reconstruya el total del día.
