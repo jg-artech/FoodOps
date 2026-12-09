@@ -83,7 +83,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 ## Estado al cierre de la última sesión
 
 **Producción**
-- Commit en producción: backend 65a627c y frontend 1ca331d (2026-11-26), migración 017; bundle index-7d046450.js → index-8a4f9906.js. Validado en producción por Jorge (2026-11-26); Cloudflare purgado. Todo está en origin/main; el git del servidor (/opt/FoodOps) sigue en 65a627c porque el frontend se sube con rsync (el próximo despliegue de backend lo pone al día).
+- Commit en producción: backend y frontend 986a3ea (2026-12-08), migración 017; bundle index-8a4f9906.js → index-b761968f.js. El git del servidor está en 986a3ea. Pendiente: purgar Cloudflare y validación de Jorge.
 - Montos en quetzales: el frontend formatea todos los importes con formatQ() de foodops-web/src/utils/moneda.js (Q1,234.50, -Q5.00). No usar "$", toFixed a mano ni Intl con GTQ. El ticket (utils/ticket.js) mantiene su propio formato con Q.
 - Tras desplegar frontend, purgar Cloudflare; los navegadores con la PWA abierta pueden necesitar cerrar y volver a abrir.
 - Cobro en efectivo verificado: el vendedor registra, el responsable confirma, el cuadre cuenta solo COBRADA.
@@ -99,13 +99,15 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - En producción desde 2026-11-26 (d7fc598): eliminar producto del menú con borrado lógico, y categorías en la base con posición configurable (migración 017). Validado por Jorge.
 - En producción desde 2026-11-26 (65a627c): pestaña Inventario en Configuración para mantener los items de inventario.
 - En producción desde 2026-11-26 (1ca331d, solo frontend): selector de componentes agrupado por tipo, grupos de Personalizar en el orden de la receta y productos de menor a mayor precio.
+- En producción desde 2026-12-08 (986a3ea): una sola caja abierta por tienda (409 con la de un día anterior abierta), gastos, inventario y fondos en la caja que muestra Caja, y Órdenes con las de hoy o todas las fechas para gerencia.
+- Datos de prueba borrados en producción el 2026-12-08, a pedido de Jorge: las 38 órdenes (todas de Centro) con sus items, transacciones, componentes y trabajos de impresión. No quedan órdenes. El audit_log se conservó. La caja 12 de Centro (fecha 2026-11-26) sigue abierta, sin gastos ni fondos y solo con inventario de apertura: el responsable debe hacer el conteo de cierre y cerrarla antes de abrir la de un día nuevo.
 - Agente de impresión en Centro: imprime tickets de venta reales con CP858 y corte (2026-11-22). escpos.py se instala a mano en cada tienda; Jordán y Auxiliar no lo tienen.
 
 **Seguridad pendiente**
 - El historial de Git fue reescrito (los secretos ya no están en main). Quedan pendientes: solicitud a GitHub Support para purgar los commits anteriores a 755d717; revisar alertas de Secret Scanning; revisar forks.
 - Hay respaldos con valores viejos en el servidor (/root/). Borrarlos cuando la producción esté estable varios días. Incluye /root/frontend-dist-previo-20261106 (frontend anterior al cambio a Q) y /root/frontend-dist-previo-20261107 (frontend anterior al despliegue de 4bff6c2).
 - Respaldo de la base previo a las migraciones 013 y 014: /root/backups/ en el servidor y ~/respaldos-foodops/ en la máquina local. Contiene datos de producción: borrarlo junto con los demás respaldos.
-- Respaldos posteriores en /root/, también con datos de producción: backup_pre_lote_20261116_0702.sql.gz, env_pre_lote.bak y frontend-dist-pre-lote/ (2026-11-16); backup_pre_contenido_20261124_0548.sql.gz y env_pre_contenido.bak (2026-11-24); backup_pre_personal_cocina_20261126_0033.sql.gz y frontend-dist-pre-personal-cocina/ (2026-11-26, con copia en ~/respaldos-foodops/); backup_pre_categorias_20261126_0156.sql.gz y frontend-dist-pre-categorias/ (2026-11-26, con copia en ~/respaldos-foodops/); backup_pre_items_20261126_0219.sql.gz y frontend-dist-pre-items/ (2026-11-26, con copia en ~/respaldos-foodops/); frontend-dist-pre-selector/ (2026-11-26, frontend index-7d046450.js). Borrarlos con los demás.
+- Respaldos posteriores en /root/, también con datos de producción: backup_pre_lote_20261116_0702.sql.gz, env_pre_lote.bak y frontend-dist-pre-lote/ (2026-11-16); backup_pre_contenido_20261124_0548.sql.gz y env_pre_contenido.bak (2026-11-24); backup_pre_personal_cocina_20261126_0033.sql.gz y frontend-dist-pre-personal-cocina/ (2026-11-26, con copia en ~/respaldos-foodops/); backup_pre_categorias_20261126_0156.sql.gz y frontend-dist-pre-categorias/ (2026-11-26, con copia en ~/respaldos-foodops/); backup_pre_items_20261126_0219.sql.gz y frontend-dist-pre-items/ (2026-11-26, con copia en ~/respaldos-foodops/); frontend-dist-pre-selector/ (2026-11-26, frontend index-7d046450.js); backup_pre_borrado_ordenes_20261209_0538.sql.gz (con copia en ~/respaldos-foodops/) y frontend-dist-pre-caja/ (2026-12-08, frontend index-8a4f9906.js). Borrarlos con los demás.
 - Deuda de Cloudflare: la regla "Agente impresion" deja pasar /api/impresion/agente/* sin verificar el token en Cloudflare (Skip de Browser Integrity Check). El backend sí valida el token en cada petición. Pendiente: endurecer la regla cuando el plan lo permita, o exigir un header.
 
 **Reglas aprendidas hoy (obligatorias)**
@@ -122,7 +124,5 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Rotación de JWT_SECRET y SECRET_KEY (ver documentación de despliegue).
 
 **Pendientes**
-- Revisar en producción si alguna tienda tiene más de una caja abierta: antes de 0cb12e2 los gastos, el inventario y los fondos podían caer en una caja vieja (caso reproducido en local el 2026-12-02). Requiere permiso de Jorge para consultar producción y para corregir datos.
 - Devolución de órdenes pagadas (diseño pendiente).
-- Órdenes activas antiguas en cocina (ORD-9 de hace casi 20 días): pueden cerrarse sin responsable; falta decidir si se cierran o se cancelan.
 - Huecos en los estados de la orden: PUT /status no valida transiciones ni deja auditoría; se puede marcar entregada una orden sin pagar; POST /cancelar acepta órdenes en listo o entregado.
