@@ -48,6 +48,10 @@
           <div class="flex gap-2 items-baseline">
             <span class="font-black text-lg leading-tight shrink-0">{{ item.cantidad }}×</span>
             <span class="font-semibold text-base leading-snug">{{ desglosar(item.producto).base }}</span>
+            <!-- Precio de lista (productos_menu.precio), solo combos. No sale en el ticket de papel. -->
+            <span v-if="precioCombo(item) != null" class="ml-auto font-bold tabular-nums shrink-0">
+              {{ formatQ(precioCombo(item)) }}
+            </span>
           </div>
           <ul v-if="componentesDe(item).length" class="ml-6 mt-1 space-y-0.5">
             <li v-for="(comp, i) in componentesDe(item)" :key="i"
@@ -110,6 +114,7 @@ import { getMenu, contenidoDeItem } from '@/data/menu.js'
 import { itemsSinCargo } from '@/utils/cargoEntrega.js'
 import { TEXTO_ASIGNA_RESPONSABLE, etiquetaEstado } from '@/utils/ordenes.js'
 import { faltaResponsable } from '@/permisos.js'
+import { formatQ } from '@/utils/moneda.js'
 
 const props = defineProps({
   orden: { type: Object, required: true },
@@ -139,6 +144,26 @@ const menuItems = getMenu()
 // trae, si no por nombre. Sin contenido, no se muestra la línea.
 function getContenido(item) {
   return contenidoDeItem(item)
+}
+
+// Precio de lista del producto principal (productos_menu.precio de la receta
+// cargada, nunca precio_unitario de la orden), solo para la categoría 'combos'.
+// Sin producto o sin precio devuelve null y la tarjeta no muestra nada.
+function precioCombo(item) {
+  let producto = null
+  if (item.producto_menu_id != null) {
+    producto = menuItems.find((m) => m.id === item.producto_menu_id) || null
+  }
+  if (!producto) {
+    // Respaldo por nombre: orden_items no guarda producto_menu_id. Se exige
+    // igualdad exacta con el nombre base (no prefijo) para no mostrar el
+    // precio de otro producto con nombre parecido.
+    const base = desglosar(item.producto || '').base
+    producto = menuItems.find((m) => m.nombre === base) || null
+  }
+  if (!producto || producto.categoria !== 'combos') return null
+  const precio = Number(producto.precio)
+  return producto.precio != null && producto.precio !== '' && Number.isFinite(precio) ? precio : null
 }
 
 // Componentes FIJOS (elegible=false) de la receta real del producto — el pollo,
