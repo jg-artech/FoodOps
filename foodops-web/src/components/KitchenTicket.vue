@@ -48,9 +48,9 @@
           <div class="flex gap-2 items-baseline">
             <span class="font-black text-lg leading-tight shrink-0">{{ item.cantidad }}×</span>
             <span class="font-semibold text-base leading-snug">{{ desglosar(item.producto).base }}</span>
-            <!-- Precio de lista (productos_menu.precio), solo combos. No sale en el ticket de papel. -->
-            <span v-if="precioCombo(item) != null" class="ml-auto font-bold tabular-nums shrink-0">
-              {{ formatQ(precioCombo(item)) }}
+            <!-- Precio de lista (productos_menu.precio), solo combos y costillas. No sale en el ticket de papel. -->
+            <span v-if="precioLista(item) != null" class="ml-auto font-bold tabular-nums shrink-0">
+              {{ formatQ(precioLista(item)) }}
             </span>
           </div>
           <ul v-if="componentesDe(item).length" class="ml-6 mt-1 space-y-0.5">
@@ -146,10 +146,14 @@ function getContenido(item) {
   return contenidoDeItem(item)
 }
 
+// Categorías cuyo producto principal muestra precio en Cocina (combos desde
+// 2026-12-09; costillas agregada el mismo día a pedido de Jorge).
+const CATEGORIAS_CON_PRECIO = ['combos', 'costillas']
+
 // Precio de lista del producto principal (productos_menu.precio de la receta
-// cargada, nunca precio_unitario de la orden), solo para la categoría 'combos'.
+// cargada, nunca precio_unitario de la orden), solo para CATEGORIAS_CON_PRECIO.
 // Sin producto o sin precio devuelve null y la tarjeta no muestra nada.
-function precioCombo(item) {
+function precioLista(item) {
   let producto = null
   if (item.producto_menu_id != null) {
     producto = menuItems.find((m) => m.id === item.producto_menu_id) || null
@@ -161,7 +165,7 @@ function precioCombo(item) {
     const base = desglosar(item.producto || '').base
     producto = menuItems.find((m) => m.nombre === base) || null
   }
-  if (!producto || producto.categoria !== 'combos') return null
+  if (!producto || !CATEGORIAS_CON_PRECIO.includes(producto.categoria)) return null
   const precio = Number(producto.precio)
   return producto.precio != null && producto.precio !== '' && Number.isFinite(precio) ? precio : null
 }
