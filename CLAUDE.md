@@ -13,14 +13,14 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 
 ## Reglas de negocio (no se negocian)
 - El vendedor registra el cobro en efectivo como orden en estado PENDIENTE_RECIBIR.
-- Solo quien tiene permiso de ROLES_ABRIR_CAJON confirma la recepción con POST /api/ordenes/{id}/confirmar-cobro. El efectivo entra al cuadre únicamente cuando la orden está COBRADA.
+- El efectivo se confirma por lote, no por orden (migración 019): el vendedor entrega sus órdenes en efectivo al cajero y, al confirmar la entrega, esas órdenes pasan a COBRADA. POST /api/ordenes/{id}/confirmar-cobro responde 409 para toda orden en efectivo. Ver "Entregas de efectivo por lote".
 - No existe efectivo sin orden: POST /api/ordenes/transacciones/ responde 400 si metodo_pago es efectivo y no hay orden_id.
-- El cierre de caja se bloquea si hay órdenes PENDIENTE_RECIBIR o entregas de efectivo pendientes.
-- No se abre caja mientras la tienda tenga abierta una de un día anterior (409): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
+- El cierre de caja se bloquea si hay entregas de efectivo pendientes (409), órdenes PENDIENTE_RECIBIR (400) o vueltos preparados sin entregar al cliente (409).
+- No se abre caja mientras la tienda tenga abierta una de un día anterior (409, "Cierra la caja de ayer para abrir hoy"): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
 - Un vendedor no abre el cajón ni cancela ninguna orden.
 - Órdenes (POS) muestra las de hoy, con fecha y hora. Responsable, gerente de punto, gerente general y admin pueden ver todas las fechas (GET /api/ordenes/?periodo=todas; 403 para el resto). Sin periodo, el listado no filtra por fecha, porque Cocina, Cobros y el cierre de caja necesitan ver órdenes abiertas de días anteriores (2026-12-02).
 - La venta nunca depende de que el agente o la impresora funcionen.
-- Un trabajo ABRIR_CAJON caduca a los 120 segundos y se crea una sola vez por orden.
+- Un trabajo ABRIR_CAJON caduca a los 120 segundos. El automático se crea una sola vez por entrega de efectivo confirmada (motivo entrega_efectivo), ya no por orden.
 - Cancelar una orden requiere motivo y la contraseña personal de quien cancela. El intento fallido cuenta en el bloqueo del login.
 - Solo se cancela por POST /api/ordenes/{id}/cancelar-cocina (Cocina) o POST /api/ordenes/{id}/cancelar (Órdenes). PUT /api/ordenes/{id}/status con estado cancelado responde 409 a todos los roles, y una orden cancelada no se reactiva.
 - Órdenes pendientes: pueden cancelarse desde Órdenes o Cocina por responsable, gerente de punto, gerente general o admin. El vendedor no cancela; se lo pide al responsable.
@@ -28,12 +28,18 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - No se cancela una orden pagada de un día con caja cerrada. (Regla vigente; implementación pendiente.)
 - La devolución de dinero será un movimiento propio ligado a la orden, nunca un cambio de estado del cobro original.
 
-## Entregas de efectivo del vendedor al cajero (migración 018)
-- El vendedor registra cada entrega de efectivo al cajero (POST /api/caja/entregas-efectivo) y el cajero la confirma o la rechaza en el momento (PUT /api/caja/entregas-efectivo/{id}/confirmar). Cajero = ROLES_CONFIRMAR_COBRO; no hay rol de cajero.
-- Convive con confirmar-cobro: una entrega no cambia el estado_cobro de ninguna orden ni el cuadre de caja.
-- Efectivo por vendedor (GET /api/caja/efectivo-por-vendedor), en la caja en curso y con la misma regla de fecha que el cuadre: neto = recibido − vuelto de sus órdenes en efectivo PENDIENTE_RECIBIR y COBRADA, sin canceladas. En mano = neto − confirmado − pendiente. Diferencia = neto − confirmado: baja al entregar, no al confirmar un cobro.
-- No se entrega más que el efectivo en mano (422). Nadie resuelve su propia entrega (403). Una entrega resuelta no se edita ni se borra (409); la corrección es una entrega nueva. El rechazo exige observación; monto_contado es opcional e informativo.
-- El vendedor solo ve su efectivo y sus entregas (tarjeta "Efectivo en mano" en el POS). Responsable, gerente general y admin las resuelven en Caja; gerente_punto, que no entra a /caja, en Cobros pendientes.
+## Entregas de efectivo por lote y vuelto por orden (migraciones 018 y 019)
+- Cajero = ROLES_CONFIRMAR_COBRO (resp_tienda, gerente_punto, gerente_general, admin); no hay rol de cajero. Nadie resuelve su propia entrega (403).
+- Efectivo en mano del vendedor = recibido (no neto) de sus órdenes en efectivo PENDIENTE_RECIBIR, sin canceladas y que no estén en una entrega activa (GET /api/caja/ordenes-por-entregar). Recibido nulo cuenta como el total, con vuelto 0.
+- Entrega = lote de órdenes (POST /api/caja/entregas-efectivo con orden_ids y monto_declarado). monto_declarado debe ser la suma de recibido (422). Solo órdenes propias, en efectivo, sin cobrar y que no estén en otra entrega. Sin caja abierta, 400.
+- Confirmar (PUT /api/caja/entregas-efectivo/{id}/confirmar): las órdenes pasan a COBRADA, vuelto_monto guarda una copia fija del vuelto, se encola un ticket_vuelto por orden con vuelto > 0 (solo con impresora_activa) y un cajón por entrega. La confirmación nunca espera a la impresora. Rechazar exige observación, monto_contado es informativo y las órdenes vuelven al vendedor. Una entrega resuelta no se edita (409).
+- Vuelto (ordenes.vuelto_estado, aparte de monto_recibido y vuelto_entregado): null → preparado (el agente reportó ok del ticket_vuelto) o preparado_manual (tienda sin impresora, botón del cajero) → entregado.
+- Reintentar (solo con vuelto null y sin ticket en cola) crea otro ticket. Reimprimir (solo preparado) no cambia el estado y queda auditado como reimpreso. Sin impresora no se usa window.print().
+- "Vuelto entregado" (PUT /api/ordenes/{id}/vuelto-entregado) lo marca ROLES_MARCAR_ENTREGADO desde Cocina o desde Órdenes (orden en listo). La auditoría guarda responsable_cocina_id. Una orden con vuelto pendiente no pasa a entregado (409). Las órdenes cobradas antes de la 019 (vuelto_monto nulo) quedan exentas.
+- Cuadre de la caja = fondo inicial + recibido de entregas confirmadas − vuelto entregado (más el término heredado de órdenes cobradas fuera de toda entrega), y se mantienen gastos y fondos. Efectivo en mano y cuadre son por caja; la fecha solo cuenta para el reporte de ventas.
+- Admin y gerente general no cobran en efectivo (422, tengan o no tienda) y no aparecen en "Efectivo por vendedor".
+- Pantallas: el vendedor entrega desde "Efectivo en mano" en el POS. Caja muestra entregas pendientes, vueltos por preparar, vueltos preparados y efectivo por vendedor. Cobros pendientes muestra solo entregas (gerente_punto no entra a /caja).
+- Pendiente de decisión: bloquear entregas del vendedor mientras siga abierta la caja de ayer. Junto con el bloqueo de cierre por PENDIENTE_RECIBIR, esa regla impediría cerrar la caja de ayer. No está implementada.
 
 ## Cocina: personal y responsable por orden (migración 016)
 - El personal de cocina es un catálogo por tienda (tabla personal_cocina), sin vínculo con los usuarios del sistema. No se borra: se desactiva.
@@ -58,9 +64,10 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Agente de tienda: tools/agente_impresion/ (Python, corre en Windows). Documentación en tools/agente_impresion/README.md.
 - Impresora: AON PR-350WF, papel de 80 mm, ESC/POS por TCP, puerto 9100 por defecto.
 - Pulso del cajón: bytes 0x1B 0x70 0x00 0x19 0xFA.
-- Mientras una tienda tenga impresora_activa = false, el ticket se imprime con window.print() desde el navegador. Esta excepción transitoria está documentada en la sección 7 del diseño.
+- Mientras una tienda tenga impresora_activa = false, el ticket de venta se imprime con window.print() desde el navegador. Desde la migración 019 el ticket de venta sale al crear la orden en cualquier método de pago, así que ya no es una excepción (sección 7 del diseño). El ticket de vuelto nunca usa window.print().
 - Code page: CP858 (ESC t 19, codificación cp858), precedido de FS . (0x1C 0x2E) para cancelar el modo chino. Validado en papel en Centro el 2026-11-22, con prueba_impresora.py y con un ticket de venta real: ñ, acentos, ¡ y € salen bien. Reemplaza a CP850 (ESC t 2), que se probó el 2026-11-21 y no tiene €.
 - Requisito de la impresora: el modo chino debe estar desactivado en el panel (DIP "Chinese mode" = NO). Si se resetea la impresora, revisar este ajuste. El agente igual envía FS . en cada ticket.
+- Ticket de vuelto (tipo ticket_vuelto, migración 019): lo imprime el agente con escpos.ticket_vuelto (CP858, corte, sin pulso de cajón). Un agente anterior reporta error en ese tipo: actualizar el agente de cada tienda y probarlo en papel con prueba_corte --vuelto antes de desplegar. Sin desplegar.
 - Corte al final del ticket: ESC d 4 + GS V 0 (0x1B 0x64 0x04 0x1D 0x56 0x00). Validado en la AON PR-350WF de Centro. El trabajo abrir_cajon no avanza ni corta.
 - Cortador trabado: la impresora puede marcar "cutter stuck". Procedimiento: FEED o reinicio de la impresora; si no destraba, girar el engranaje de la tapa indicada.
 - Prueba de code page en la PC de la tienda: python -m agente_impresion.prueba_impresora --ip <IP_IMPRESORA> desde tools/.
@@ -73,7 +80,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Frontend: Vue 3, Vite, Pinia. El build sale de foodops-web/dist y se sube al servidor, donde nginx lo sirve.
 - Las direcciones del servidor, las IPs y los dominios de producción están en la documentación de despliegue, no aquí. No los copies a ningún archivo del repositorio.
 - No hagas SSH, curl ni consultas SQL contra producción, salvo que Jorge lo pida de forma explícita para esa tarea.
-- Migración más reciente: 018_entregas_efectivo en local (2026-12-09). Producción sigue en 017_categorias_menu hasta desplegar.
+- Migración más reciente: 019_entrega_por_lote_y_vuelto en local (2026-12-09). Producción sigue en 017_categorias_menu; 018 y 019 se despliegan juntas.
 
 ## Reglas de trabajo
 - No hagas git push ni despliegues sin aprobación explícita de Jorge en el mensaje actual. Sin esa aprobación, Jorge lo hace a mano.

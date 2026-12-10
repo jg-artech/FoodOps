@@ -380,23 +380,37 @@ Nuevo router, `router_impresion.py`, prefix `/api/impresion` (cruza caja y
 
 | Método | Ruta | Roles | Qué hace |
 |---|---|---|---|
-| `POST` | `/api/impresion/ticket` | `ROLES_IMPRESION_TICKET` (§2) | Body `{orden_id}`. Arma el `payload` JSON a partir de la orden (reutilizando lo que hoy arma `_orden_dict`), crea el trabajo `TICKET`. **Nunca** crea un trabajo `ABRIR_CAJON` — imprimir o reimprimir (botón manual, cualquier número de veces) no abre el cajón bajo ninguna circunstancia; eso ya pasó (o no) en `confirmar-cobro` (ver fila siguiente y §12). Momento en que el frontend llama a este endpoint, según `metodo_pago`: si es `"efectivo"`, **después** de que `ROLES_ABRIR_CAJON` confirme la recepción (`POST /ordenes/{id}/confirmar-cobro`, §12); si es `"tarjeta"` o `"transferencia"`, **al cobrar** — no hay recepción física que confirmar en esos métodos, así que no hay nada que esperar. **El backend lo hace cumplir** con dos 409, ambos con `detail = {"codigo": "...", "mensaje": "..."}` (el frontend decide por `detail.codigo`, nunca por el texto), revisados **en este orden**: (1) **`IMPRIMIR_INACTIVA`** — la tienda no tiene `impresora_activa`; el frontend cae a `window.print()` sin mostrar error; (2) **`PENDIENTE_RECIBIR`** — la orden es `metodo_pago = "efectivo"` con `estado_cobro = "pendiente_recibir"`; no crea el trabajo y el frontend no usa `window.print()`; tras `confirmar-cobro` se acepta (201). Ver la excepción transitoria debajo de esta tabla. |
-| `POST` (ya existe, `router_ordenes.py`, fuera de este router) | `/api/ordenes/{orden_id}/confirmar-cobro` | mismo set de roles que `ROLES_ABRIR_CAJON` (§2) — ya implementado así en producción | **Ya desplegado**, no es parte de este diseño. Mueve `orden.estado_cobro` de `"pendiente_recibir"` a `"cobrada"` (§12). **Es el único punto de todo el sistema que crea el trabajo `ABRIR_CAJON` automático** (`motivo="cobro_efectivo"`, `orden_id` de la orden), y lo crea **una sola vez por orden**: si ya existe un trabajo `ABRIR_CAJON` con ese `orden_id`, no crea otro, así se reintente la confirmación o se reimprima el ticket cualquier cantidad de veces después. |
+| `POST` | `/api/impresion/ticket` | `ROLES_IMPRESION_TICKET` (§2) | Body `{orden_id}`. Arma el `payload` JSON a partir de la orden (reutilizando lo que hoy arma `_orden_dict`), crea el trabajo `TICKET`. **Nunca** crea un trabajo `ABRIR_CAJON`: imprimir o reimprimir (botón manual, cualquier número de veces) no abre el cajón bajo ninguna circunstancia. **Desde la migración 019 el ticket de venta sale desde que se crea la orden, en cualquier método de pago**, también en efectivo con `estado_cobro = "pendiente_recibir"` (antes respondía 409 `PENDIENTE_RECIBIR`; ese código ya no existe). Único 409: **`IMPRIMIR_INACTIVA`** (`detail = {"codigo", "mensaje"}`; el frontend decide por `detail.codigo`): la tienda no tiene `impresora_activa` y el frontend cae a `window.print()` sin mostrar error. |
+| `PUT` (`router_entregas_efectivo.py`, fuera de este router) | `/api/caja/entregas-efectivo/{id}/confirmar` | `ROLES_CONFIRMAR_COBRO` (= `ROLES_ABRIR_CAJON`), nunca quien registró la entrega | **Migración 019.** Al confirmar una entrega por lote, sus órdenes pasan a `"cobrada"` y es **el único punto del sistema que crea el `ABRIR_CAJON` automático**: uno por entrega confirmada (`motivo="entrega_efectivo"`, `entrega_id`, índice único parcial `ux_trabajos_impresion_cajon_por_entrega`), solo con `cajon_activo`. En la misma confirmación encola un `TICKET_VUELTO` por cada orden con vuelto > 0 si la tienda tiene `impresora_activa`. Ambos van en SAVEPOINT: si fallan, la confirmación se guarda igual. `POST /api/ordenes/{id}/confirmar-cobro` responde 409 para toda orden en efectivo: el efectivo ya no se confirma por orden. |
+| `POST` | `/api/caja/vueltos/{orden_id}/reintentar` | `ROLES_CONFIRMAR_COBRO` | Solo si `vuelto_estado` es null y no hay un `TICKET_VUELTO` de esa orden en `pendiente` o `imprimiendo` (409). Crea un trabajo nuevo; con `ok` del agente el vuelto queda `preparado`. Sin `impresora_activa`, 409 (se marca a mano). Auditoría `REINTENTAR_TICKET_VUELTO`. |
+| `POST` | `/api/caja/vueltos/{orden_id}/reimprimir` | `ROLES_CONFIRMAR_COBRO` | Solo si `vuelto_estado = "preparado"`. Crea un `TICKET_VUELTO` con `reimpresion = true` (sale "REIMPRESIÓN"); no cambia el estado. Auditoría `REIMPRIMIR_TICKET_VUELTO` con `reimpreso`. |
+| `PUT` | `/api/caja/vueltos/{orden_id}/preparado-manual` | `ROLES_CONFIRMAR_COBRO` | Tienda **sin** `impresora_activa`: el cajero marca el vuelto `preparado_manual` (auditado). No usa `window.print()`. Con impresora activa responde 409. |
 | `POST` | `/api/impresion/abrir-cajon` | `ROLES_ABRIR_CAJON` (§2) | Body `{motivo: str}` obligatorio (mínimo ~5 caracteres). `TOMADOR_ORDEN` → 403 + `registrar_auditoria(accion="INTENTO_ABRIR_CAJON_DENEGADO", ...)`. Cualquier otro rol fuera de `ROLES_ABRIR_CAJON` → 403. **Nota de nombre**: la ruta se llama `abrir-cajon`, no `abrir-caja`, a propósito — `abrir-caja` ya existe en `router_caja.py` y es la apertura financiera del día, algo completamente distinto. Este es el botón **manual**, independiente del automático de `confirmar-cobro`. |
 | `GET` | `/api/impresion/trabajos` | cualquiera de `ROLES_IMPRESION_TICKET` | `?punto_id=` (gerencia) `&orden_id=` `&estado=`. Para que el frontend muestre "tu ticket: ✅ impreso / ⏳ pendiente / ❌ falló, reintentar". |
 | `POST` | `/api/impresion/trabajos/{id}/reintentar` | igual que quien lo creó o gerencia de esa tienda | Solo si `estado == "error"`. Vuelve a `PENDIENTE`, limpia `error`, no crea un trabajo nuevo (mismo `id`, mismo `created_at`, para no perder trazabilidad). Un `ABRIR_CAJON` solo lo reintenta un rol de `ROLES_ABRIR_CAJON`, y si ya caducó (§5, 120s) responde 409. |
 | `GET` | `/api/impresion/agente/estado` | `_ROLES_TIENDA` + `GERENTE_PUNTO` (gerencia/responsable de esa tienda) | `?punto_id=`. Heartbeat (decisión 7, §11): `{conectado: bool, ultima_conexion_at}`. "Conectado" = `ultima_conexion_at` dentro de los últimos 30 segundos — mismo margen que el timeout de §5, y coherente con un agente que haga poll cada ~5-10s (valor recomendado para la fase de implementación del agente, no bloqueante aquí). |
 | `POST` | `/api/puntos-venta/{id}/regenerar-token-agente` | `ADMIN`/`GERENTE_GENERAL` | Ver §6. Devuelve el token en texto plano **una sola vez**. |
 
-**Excepción transitoria (ticket de efectivo sin agente).** Mientras una
-tienda no tenga impresora por agente activa (`impresora_activa = false`), el
-ticket de una orden en efectivo pendiente de recibir se imprime con
-`window.print()` desde el navegador. Esto contradice la regla de imprimir
-después de la confirmación y se acepta como excepción temporal, porque
-ninguna tienda tiene agente hoy. Se elimina cuando la tienda tenga
-`impresora_activa = true`. (Es la consecuencia directa del orden de las
-revisiones de `POST /ticket`: `IMPRIMIR_INACTIVA` se evalúa antes que
-`PENDIENTE_RECIBIR`.)
+**Tienda sin agente (`impresora_activa = false`).** El ticket de venta se
+imprime con `window.print()` desde el navegador, en cualquier método de pago.
+Desde la migración 019 esto ya no es una excepción: el ticket de venta sale
+al crear la orden en todas las tiendas. El ticket de vuelto nunca usa
+`window.print()`: sin agente, el cajero marca el vuelto preparado a mano.
+
+**Ticket de vuelto (`tipo = "ticket_vuelto"`, migración 019).** Lo arma
+`payload_ticket_vuelto()` (`domain/impresion.py`):
+`{"version": 1, "vuelto": {orden_id, numero_orden, cliente_nombre,
+punto_nombre, vendedor_nombre, total, recibido, vuelto, reimpresion,
+creado_at}}`; `vuelto` es `ordenes.vuelto_monto`, la copia fija del vuelto
+tomada al confirmar la entrega. El agente lo imprime con
+`escpos.ticket_vuelto()` (CP858, avance y corte, **sin** pulso de cajón).
+Cuando el agente reporta `ok` de un ticket que no es reimpresión, el vuelto
+pasa a `vuelto_estado = "preparado"` (auditoría `VUELTO_PREPARADO`). Si el
+agente reporta `error`, o el trabajo sigue en cola, el vuelto queda sin
+preparar y aparece en Caja como "Vueltos pendientes de preparar". Un agente
+anterior a este cambio reporta `error` en este tipo. Hay que actualizar el
+agente de cada tienda antes de activar el flujo, con prueba en papel:
+`python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --vuelto`.
 
 **Reutilización explícita, no reinventar**: `exigir_punto_propio`,
 `exigir_acceso_a_punto`, `requiere_rol`, `registrar_auditoria` ya existen en
@@ -539,6 +553,15 @@ he implementado nada.**
 ---
 
 ## 12. Recepción de efectivo (ya desplegado — contexto del que depende §7)
+
+> **Reemplazado por la migración 019 (entrega por lote).** El efectivo ya no
+> se confirma orden por orden: `confirmar-cobro` responde 409 para toda
+> orden en efectivo y las órdenes pasan a `"cobrada"` al confirmar la
+> entrega del vendedor (ver la fila de `entregas-efectivo/{id}/confirmar`
+> en §7). El cajón automático es uno por entrega (`motivo =
+> "entrega_efectivo"`), y el ticket de efectivo sale desde la creación de
+> la orden. El texto de abajo describe el flujo anterior y se conserva como
+> historia.
 
 Esta sección no es parte de lo que diseña este documento (impresión +
 cajón): documenta el flujo de cobro en efectivo que **ya está implementado
