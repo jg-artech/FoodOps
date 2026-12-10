@@ -38,8 +38,12 @@ from foodops.api.router_ordenes import (
     _concepto_cobro,
 )
 from foodops.core.audit import registrar_auditoria
-from foodops.core.auth import TokenData, exigir_acceso_a_punto, exigir_punto_propio, requiere_rol
-from foodops.core.permisos_ordenes import ROLES_SIN_COBRO_EFECTIVO
+from foodops.core.auth import TokenData, exigir_punto_propio, requiere_rol
+from foodops.core.permisos_ordenes import (
+    ROLES_SIN_COBRO_EFECTIVO,
+    exigir_operador_efectivo,
+    exigir_rol_con_efectivo,
+)
 from foodops.db.models import (
     TRABAJO_ESTADO_IMPRIMIENDO,
     TRABAJO_ESTADO_PENDIENTE,
@@ -285,6 +289,7 @@ def registrar_entrega(
     monto_declarado debe igualar la suma de recibido de esas órdenes (422)."""
     session = Session()
     try:
+        exigir_rol_con_efectivo(current_user)
         punto_id = exigir_punto_propio(current_user)
         caja = _get_caja_abierta(session, punto_id)
         # Serializa las entregas de la tienda: una orden no entra en dos
@@ -404,7 +409,9 @@ def resolver_entrega(
         ).scalar_one_or_none()
         if entrega is None:
             raise HTTPException(status_code=404, detail="Entrega no encontrada")
-        exigir_acceso_a_punto(current_user, entrega.punto_id)
+        # Solo un usuario de la misma tienda; admin y gerente general nunca,
+        # tengan o no tienda (no les basta ver todas las tiendas).
+        exigir_operador_efectivo(current_user, entrega.punto_id)
         if entrega.vendedor_id == current_user.user_id:
             raise HTTPException(status_code=403, detail="No puedes confirmar ni rechazar tu propia entrega")
         if entrega.estado != ENTREGA_PENDIENTE:
@@ -645,7 +652,7 @@ def _cargar_orden_vuelto(session, orden_id: int, current_user: TokenData) -> Ord
     orden = session.get(Orden, orden_id, with_for_update=True)
     if orden is None:
         raise HTTPException(status_code=404, detail="Orden no encontrada")
-    exigir_acceso_a_punto(current_user, orden.punto_id)
+    exigir_operador_efectivo(current_user, orden.punto_id)
     if orden.vuelto_monto is None:
         raise HTTPException(status_code=409, detail="La orden no tiene vuelto por preparar")
     if orden.estado == OrdenEstado.CANCELADO:

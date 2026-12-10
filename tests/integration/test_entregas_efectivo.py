@@ -775,3 +775,90 @@ def test_ciclo_con_la_caja_de_ayer_abierta(api, S, empresa):
     r = api.post("/api/caja/abrir", json={"fondo_inicial": 300}, headers=_auth(t["resp"]))
     assert r.status_code == 200, r.text
     assert r.json()["fecha"] == HOY.isoformat()
+
+
+# ---------------------------------------------------------------------------
+# Quién opera el efectivo de una tienda: solo usuarios de esa tienda, nunca
+# admin ni gerente general (tengan o no tienda).
+# ---------------------------------------------------------------------------
+
+
+def _admin_sin_tienda(S, empresa):
+    s = S()
+    u = _usuario(s, empresa, None, UserRol.ADMIN)
+    s.commit()
+    s.close()
+    return u
+
+
+def _entrega_pendiente(api, S, t):
+    oid = _orden(S, t, t["vendedor"], 50, recibido=50, vuelto=0)
+    r = _entregar(api, t["vendedor"], [oid], 50)
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def test_admin_sin_tienda_no_confirma_ni_rechaza_entregas(api, S, empresa, tienda):
+    admin = _admin_sin_tienda(S, empresa)
+    eid = _entrega_pendiente(api, S, tienda)
+    r = _resolver(api, admin, eid)
+    assert r.status_code == 403
+    assert "no operan efectivo" in r.json()["detail"]
+    r = _resolver(api, admin, eid, accion="rechazar", observacion="prueba")
+    assert r.status_code == 403
+    assert _leer(S, EntregaEfectivo, eid).estado == "pendiente"
+    assert _leer(S, EntregaEfectivo, eid).cajero_id is None
+
+
+def test_gerente_general_sin_tienda_no_confirma_entregas(api, S, tienda):
+    eid = _entrega_pendiente(api, S, tienda)
+    assert _resolver(api, tienda["gerente_general"], eid).status_code == 403
+
+
+def test_admin_con_tienda_asignada_tampoco_confirma(api, S, tienda):
+    """Decisión: la regla 15 aplica tenga o no tienda; admin con punto_id de
+    la tienda de la entrega también recibe 403."""
+    eid = _entrega_pendiente(api, S, tienda)
+    r = _resolver(api, tienda["admin"], eid)
+    assert r.status_code == 403 and "no operan efectivo" in r.json()["detail"]
+
+
+def test_gerente_punto_de_otra_tienda_no_confirma(api, S, empresa, tienda):
+    otra = _crear_tienda(S, empresa)
+    eid = _entrega_pendiente(api, S, tienda)
+    r = _resolver(api, otra["gerente_punto"], eid)
+    assert r.status_code == 403
+    assert "tienda" in r.json()["detail"]
+    assert _leer(S, EntregaEfectivo, eid).estado == "pendiente"
+
+
+def test_responsable_y_gerente_punto_de_la_tienda_si_confirman(api, S, tienda):
+    eid = _entrega_pendiente(api, S, tienda)
+    r = _resolver(api, tienda["resp"], eid)
+    assert r.status_code == 200, r.text
+    assert _leer(S, EntregaEfectivo, eid).cajero_id == tienda["resp"]["user_id"]
+    eid = _entrega_pendiente(api, S, tienda)
+    assert _resolver(api, tienda["gerente_punto"], eid).status_code == 200
+
+
+def test_admin_y_gerente_general_no_operan_efectivo_en_otros_endpoints(api, S, empresa, tienda):
+    admin = _admin_sin_tienda(S, empresa)
+    gg = tienda["gerente_general"]
+    oid = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0)
+    # confirmar-cobro: 403 para ellos; el resto sigue recibiendo el 409 del lote.
+    for quien in (admin, gg, tienda["admin"]):
+        r = api.post(f"/api/ordenes/{oid}/confirmar-cobro", headers=_auth(quien))
+        assert r.status_code == 403, quien["rol"]
+    assert api.post(f"/api/ordenes/{oid}/confirmar-cobro", headers=_auth(tienda["resp"])).status_code == 409
+    # Registrar una entrega.
+    for quien in (admin, gg, tienda["admin"]):
+        assert _entregar(api, quien, [oid], 50).status_code == 403, quien["rol"]
+    # Vuelto preparado a mano.
+    a = _orden(S, tienda, tienda["vendedor"], 95, recibido=100, vuelto=5)
+    _cobrar(api, tienda, [a], 100)
+    for quien in (admin, gg, tienda["admin"]):
+        assert api.put(f"{URL_VUELTOS}/{a}/preparado-manual", headers=_auth(quien)).status_code == 403
+    # Cierre de caja.
+    for quien in (admin, gg, tienda["admin"]):
+        r = api.post("/api/caja/cerrar", json={"efectivo_contado": 0}, headers=_auth(quien))
+        assert r.status_code == 403, quien["rol"]

@@ -34,6 +34,7 @@ from foodops.core.permisos_ordenes import (
     ROLES_SOLO_IMPORTES_PROPIOS,
     ROLES_SOLO_ORDENES_DE_HOY,
     ROLES_VER_ORDENES_TODAS_FECHAS,
+    exigir_operador_efectivo,
 )
 from foodops.utils.timeutils import hoy_local, limites_hoy_guatemala, local_day_bounds
 from foodops.db.models import (
@@ -899,6 +900,7 @@ def confirmar_cobro_efectivo(
         exigir_acceso_a_punto(current_user, orden.punto_id)
         if orden.metodo_pago != MetodoPago.EFECTIVO:
             raise HTTPException(status_code=400, detail="Esta orden no es en efectivo")
+        exigir_operador_efectivo(current_user, orden.punto_id)
         raise HTTPException(
             status_code=409,
             detail=(

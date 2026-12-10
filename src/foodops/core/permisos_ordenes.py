@@ -8,6 +8,10 @@ tomador_orden (vendedor) no está en ninguna de las listas de cambio de
 estado ni de cancelación: registra órdenes y cobros, y nada más.
 """
 
+from typing import Optional
+
+from fastapi import HTTPException
+
 # Pasar una orden a preparando o listo (y devolverla a pendiente): cocina y
 # superiores.
 ROLES_MARCAR_LISTO = (
@@ -46,6 +50,32 @@ ROLES_SOLO_IMPORTES_PROPIOS = ("tomador_orden",)
 # Roles que no cobran en efectivo (422 al crear una orden en efectivo), tengan
 # o no tienda, y que no aparecen en "Efectivo por vendedor" (migración 019).
 ROLES_SIN_COBRO_EFECTIVO = ("gerente_general", "admin")
+
+MSG_ROL_SIN_EFECTIVO = (
+    "Administración y gerencia general no operan efectivo: lo hace el "
+    "responsable o el gerente de la tienda"
+)
+
+
+def exigir_rol_con_efectivo(current_user) -> None:
+    """Admin y gerente general no operan efectivo, tengan o no tienda (403).
+    Va antes de exigir_punto_propio para que sin tienda también sea 403."""
+    if current_user.rol in ROLES_SIN_COBRO_EFECTIVO:
+        raise HTTPException(status_code=403, detail=MSG_ROL_SIN_EFECTIVO)
+
+
+def exigir_operador_efectivo(current_user, punto_id: Optional[int]) -> None:
+    """Operaciones de efectivo de una tienda (confirmar o rechazar entregas,
+    preparar vueltos, confirmar cobros, cerrar caja): solo un usuario de esa
+    misma tienda y nunca admin ni gerente general, tengan o no tienda (403).
+    A diferencia de exigir_acceso_a_punto, no deja pasar a quien ve todas las
+    tiendas."""
+    exigir_rol_con_efectivo(current_user)
+    if current_user.punto_id is None or punto_id is None or current_user.punto_id != punto_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Solo un usuario de la tienda de este efectivo puede operarlo",
+        )
 
 # Marcar el vuelto de una orden como entregado al cliente: quien entrega el
 # paquete (PUT /api/ordenes/{id}/vuelto-entregado).

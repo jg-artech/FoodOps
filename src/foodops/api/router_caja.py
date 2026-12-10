@@ -30,6 +30,7 @@ from foodops.db.models import (
 # Mismo patrón que router_gerencia.py importando de router_stock: reutiliza
 # el valor en vez de duplicar el literal "cobrada" en dos archivos.
 from foodops.api.router_ordenes import ESTADO_COBRO_COBRADA, ESTADO_COBRO_PENDIENTE
+from foodops.core.permisos_ordenes import exigir_rol_con_efectivo
 from foodops.db.models_caja import (
     ENTREGA_CONFIRMADA,
     ENTREGA_PENDIENTE,
@@ -488,6 +489,9 @@ def cerrar_caja(
 ):
     session = Session()
     try:
+        # El cierre cuenta y cuadra efectivo: admin y gerente general no lo
+        # operan, tengan o no tienda (403).
+        exigir_rol_con_efectivo(current_user)
         punto_id = exigir_punto_propio(current_user)
         caja = _get_caja_abierta(session, punto_id)
 
