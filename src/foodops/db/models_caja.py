@@ -10,6 +10,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     Numeric,
@@ -153,3 +154,67 @@ class TransaccionPedido(Base):
     completado_por = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     completado_at = Column(DateTime, nullable=True)
+
+
+# Estados de una entrega de efectivo del vendedor al cajero (migración 018).
+ENTREGA_PENDIENTE = "pendiente"
+ENTREGA_CONFIRMADA = "confirmada"
+ENTREGA_RECHAZADA = "rechazada"
+
+
+class EntregaEfectivo(Base):
+    """Entrega de efectivo de un vendedor al cajero (ROLES_CONFIRMAR_COBRO),
+    confirmada o rechazada en el momento. Convive con confirmar-cobro: no
+    cambia el estado_cobro de ninguna orden ni el cuadre de caja.
+
+    - monto: lo que declara el vendedor. Nunca se edita; una corrección es
+      una entrega nueva.
+    - monto_contado: solo al rechazar, opcional e informativo (lo que contó
+      el cajero). No reemplaza a monto.
+    - confirmado_at: hora en que el cajero resolvió la entrega, sea
+      confirmación o rechazo.
+    """
+
+    __tablename__ = "entregas_efectivo"
+
+    id = Column(Integer, primary_key=True)
+    punto_id = Column(Integer, ForeignKey("puntos_venta.id"), nullable=False)
+    caja_id = Column(Integer, ForeignKey("cajas_diarias.id"), nullable=False)
+    vendedor_id = Column(Integer, ForeignKey("usuarios.id"), nullable=False)
+    cajero_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    monto = Column(Numeric(10, 2), nullable=False)
+    monto_contado = Column(Numeric(10, 2), nullable=True)
+    estado = Column(String(20), nullable=False, default=ENTREGA_PENDIENTE, server_default=ENTREGA_PENDIENTE)
+    observacion = Column(String(200), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    confirmado_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("monto > 0", name="ck_entregas_efectivo_monto_positivo"),
+        CheckConstraint(
+            "estado IN ('pendiente', 'confirmada', 'rechazada')",
+            name="ck_entregas_efectivo_estado",
+        ),
+        # Pendiente: sin cajero ni hora. Resuelta: con los dos.
+        CheckConstraint(
+            "(estado = 'pendiente' AND cajero_id IS NULL AND confirmado_at IS NULL)"
+            " OR (estado <> 'pendiente' AND cajero_id IS NOT NULL AND confirmado_at IS NOT NULL)",
+            name="ck_entregas_efectivo_resolucion",
+        ),
+        # Quien registró la entrega no la confirma ni la rechaza.
+        CheckConstraint(
+            "cajero_id IS NULL OR cajero_id <> vendedor_id",
+            name="ck_entregas_efectivo_cajero_distinto",
+        ),
+        # El rechazo lleva observación; monto_contado solo en el rechazo.
+        CheckConstraint(
+            "estado <> 'rechazada' OR (observacion IS NOT NULL AND length(trim(observacion)) > 0)",
+            name="ck_entregas_efectivo_rechazo_con_observacion",
+        ),
+        CheckConstraint(
+            "monto_contado IS NULL OR (estado = 'rechazada' AND monto_contado >= 0)",
+            name="ck_entregas_efectivo_monto_contado",
+        ),
+        Index("ix_entregas_efectivo_caja_estado", "caja_id", "estado"),
+        Index("ix_entregas_efectivo_vendedor", "vendedor_id"),
+    )
