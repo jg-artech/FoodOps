@@ -114,6 +114,12 @@ class Usuario(Base):
         ),
     )
 
+# Estados del vuelto de una orden en efectivo (migración 019). Texto con CHECK.
+VUELTO_PREPARADO = "preparado"
+VUELTO_PREPARADO_MANUAL = "preparado_manual"
+VUELTO_ENTREGADO = "entregado"
+
+
 class Orden(Base):
     __tablename__ = "ordenes"
     
@@ -159,6 +165,17 @@ class Orden(Base):
     # responsable); las nuevas no pasan a listo ni a entregado sin él.
     exige_responsable_cocina = Column(Boolean, nullable=False, default=True, server_default="false")
 
+    # Vuelto que prepara el cajero al confirmar la entrega por lote (migración
+    # 019). Campo aparte de monto_recibido / vuelto_entregado (montos de la 011).
+    # null: sin vuelto o pendiente de preparar; 'preparado': el agente imprimió
+    # el ticket de vuelto; 'preparado_manual': tienda sin impresora, lo marcó el
+    # cajero; 'entregado': se entregó al cliente con el paquete.
+    vuelto_estado = Column(String(20), nullable=True)
+    # Copia fija de `vuelto` al confirmar la entrega.
+    vuelto_monto = Column(Numeric(10, 2), nullable=True)
+    vuelto_preparado_at = Column(DateTime, nullable=True)
+    vuelto_entregado_at = Column(DateTime, nullable=True)
+
     punto = relationship("PuntoVenta", back_populates="ordenes")
     # lazy="selectin": el nombre llega en una segunda consulta (IN), sin una
     # consulta por fila. "joined" no sirve: rompe los SELECT ... FOR UPDATE.
@@ -170,6 +187,18 @@ class Orden(Base):
     # llevaban la tienda en el prefijo (ver migración 010).
     __table_args__ = (
         UniqueConstraint("punto_id", "numero_orden", name="uq_ordenes_punto_numero"),
+        CheckConstraint(
+            f"vuelto_estado IS NULL OR vuelto_estado IN ('{VUELTO_PREPARADO}', '{VUELTO_PREPARADO_MANUAL}', '{VUELTO_ENTREGADO}')",
+            name="ck_ordenes_vuelto_estado",
+        ),
+        CheckConstraint(
+            "vuelto_estado IS NULL OR (vuelto_monto > 0 AND vuelto_preparado_at IS NOT NULL)",
+            name="ck_ordenes_vuelto_preparado",
+        ),
+        CheckConstraint(
+            f"(vuelto_estado = '{VUELTO_ENTREGADO}') = (vuelto_entregado_at IS NOT NULL)",
+            name="ck_ordenes_vuelto_entregado",
+        ),
     )
 
 class PersonalCocina(Base):
@@ -278,6 +307,7 @@ class AuditLog(Base):
 
 TRABAJO_TIPO_TICKET = "ticket"
 TRABAJO_TIPO_ABRIR_CAJON = "abrir_cajon"
+TRABAJO_TIPO_TICKET_VUELTO = "ticket_vuelto"
 
 TRABAJO_ESTADO_PENDIENTE = "pendiente"
 TRABAJO_ESTADO_IMPRIMIENDO = "imprimiendo"
@@ -286,6 +316,8 @@ TRABAJO_ESTADO_ERROR = "error"
 
 # Motivo fijo del trabajo ABRIR_CAJON que crea confirmar-cobro.
 MOTIVO_CAJON_COBRO_EFECTIVO = "cobro_efectivo"
+# Motivo fijo del ABRIR_CAJON que crea la confirmación de una entrega (019).
+MOTIVO_CAJON_ENTREGA_EFECTIVO = "entrega_efectivo"
 
 
 class TrabajoImpresion(Base):
@@ -301,6 +333,8 @@ class TrabajoImpresion(Base):
     # Obligatorio para ABRIR_CAJON manual; "cobro_efectivo" para el automático.
     motivo = Column(String(200), nullable=True)
     orden_id = Column(Integer, ForeignKey("ordenes.id"), nullable=True)
+    # Cajón de una entrega de efectivo confirmada (motivo "entrega_efectivo").
+    entrega_id = Column(Integer, ForeignKey("entregas_efectivo.id"), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     tomado_at = Column(DateTime, nullable=True)
@@ -308,7 +342,9 @@ class TrabajoImpresion(Base):
     error = Column(Text, nullable=True)
 
     __table_args__ = (
-        CheckConstraint("tipo IN ('ticket', 'abrir_cajon')", name="ck_trabajos_impresion_tipo"),
+        CheckConstraint(
+            "tipo IN ('ticket', 'abrir_cajon', 'ticket_vuelto')", name="ck_trabajos_impresion_tipo"
+        ),
         CheckConstraint(
             "estado IN ('pendiente', 'imprimiendo', 'ok', 'error')",
             name="ck_trabajos_impresion_estado",
@@ -321,6 +357,13 @@ class TrabajoImpresion(Base):
         Index(
             "ux_trabajos_impresion_cajon_por_orden",
             "orden_id",
+            unique=True,
+            postgresql_where=text("tipo = 'abrir_cajon'"),
+        ),
+        # A lo sumo un ABRIR_CAJON por entrega confirmada.
+        Index(
+            "ux_trabajos_impresion_cajon_por_entrega",
+            "entrega_id",
             unique=True,
             postgresql_where=text("tipo = 'abrir_cajon'"),
         ),

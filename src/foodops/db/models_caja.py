@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 
 from foodops.db.models import Base
@@ -163,14 +164,15 @@ ENTREGA_RECHAZADA = "rechazada"
 
 
 class EntregaEfectivo(Base):
-    """Entrega de efectivo de un vendedor al cajero (ROLES_CONFIRMAR_COBRO),
-    confirmada o rechazada en el momento. Convive con confirmar-cobro: no
-    cambia el estado_cobro de ninguna orden ni el cuadre de caja.
+    """Entrega por lote de órdenes en efectivo de un vendedor al cajero
+    (ROLES_CONFIRMAR_COBRO), confirmada o rechazada en el momento (migración
+    019). Al confirmarla, sus órdenes pasan a COBRADA; un rechazo no cambia
+    órdenes. Las órdenes del lote están en entrega_ordenes.
 
-    - monto: lo que declara el vendedor. Nunca se edita; una corrección es
-      una entrega nueva.
+    - monto_declarado: suma de recibido de sus órdenes. Nunca se edita; una
+      corrección es una entrega nueva.
     - monto_contado: solo al rechazar, opcional e informativo (lo que contó
-      el cajero). No reemplaza a monto.
+      el cajero). No reemplaza a monto_declarado.
     - confirmado_at: hora en que el cajero resolvió la entrega, sea
       confirmación o rechazo.
     """
@@ -182,7 +184,7 @@ class EntregaEfectivo(Base):
     caja_id = Column(Integer, ForeignKey("cajas_diarias.id"), nullable=False)
     vendedor_id = Column(Integer, ForeignKey("usuarios.id"), nullable=False)
     cajero_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
-    monto = Column(Numeric(10, 2), nullable=False)
+    monto_declarado = Column(Numeric(10, 2), nullable=False)
     monto_contado = Column(Numeric(10, 2), nullable=True)
     estado = Column(String(20), nullable=False, default=ENTREGA_PENDIENTE, server_default=ENTREGA_PENDIENTE)
     observacion = Column(String(200), nullable=True)
@@ -190,7 +192,7 @@ class EntregaEfectivo(Base):
     confirmado_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
-        CheckConstraint("monto > 0", name="ck_entregas_efectivo_monto_positivo"),
+        CheckConstraint("monto_declarado > 0", name="ck_entregas_efectivo_monto_positivo"),
         CheckConstraint(
             "estado IN ('pendiente', 'confirmada', 'rechazada')",
             name="ck_entregas_efectivo_estado",
@@ -217,4 +219,32 @@ class EntregaEfectivo(Base):
         ),
         Index("ix_entregas_efectivo_caja_estado", "caja_id", "estado"),
         Index("ix_entregas_efectivo_vendedor", "vendedor_id"),
+    )
+
+
+class EntregaOrden(Base):
+    """Órdenes incluidas en una entrega (migración 019).
+
+    - recibido: copia del recibido de la orden al registrar la entrega; la
+      suma de las filas iguala monto_declarado.
+    - activa: true mientras la entrega está pendiente o confirmada. Al
+      rechazarla pasa a false y la orden puede ir en otra entrega. Una orden
+      no está en dos entregas activas a la vez (índice único parcial).
+    """
+
+    __tablename__ = "entrega_ordenes"
+
+    entrega_id = Column(Integer, ForeignKey("entregas_efectivo.id"), primary_key=True)
+    orden_id = Column(Integer, ForeignKey("ordenes.id"), primary_key=True)
+    recibido = Column(Numeric(10, 2), nullable=False)
+    activa = Column(Boolean, nullable=False, default=True, server_default="true")
+
+    __table_args__ = (
+        CheckConstraint("recibido > 0", name="ck_entrega_ordenes_recibido"),
+        Index(
+            "ux_entrega_ordenes_orden_activa",
+            "orden_id",
+            unique=True,
+            postgresql_where=text("activa"),
+        ),
     )
