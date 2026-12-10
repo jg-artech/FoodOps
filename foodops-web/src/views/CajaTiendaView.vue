@@ -43,6 +43,8 @@
         Esta caja es del {{ fechaCorta(caja.fecha) }} y sigue abierta. Haga el inventario de cierre y ciérrela antes de abrir la de hoy.
       </div>
 
+      <!-- Entregas de efectivo de los vendedores: las pendientes arriba -->
+      <EntregasEfectivoCaja @cambio="cargar" />
       <div v-if="actual" class="grid grid-cols-2 gap-3">
         <div class="col-span-2 bg-white rounded-xl border border-gray-200 p-4 text-center">
           <p class="text-xs text-gray-400 mb-1">Ventas en efectivo cobradas</p>
@@ -100,6 +102,7 @@ import { formatQ } from '@/utils/moneda.js'
 import { ref, onMounted } from 'vue'
 import api from '@/services/api'
 import EstadoAgente from '@/components/EstadoAgente.vue'
+import EntregasEfectivoCaja from '@/components/EntregasEfectivoCaja.vue'
 
 const caja = ref(null)
 const actual = ref(null)

@@ -25,6 +25,9 @@
       </div>
     </div>
 
+    <!-- Efectivo que el vendedor tiene por entregar al cajero -->
+    <EfectivoEnMano v-if="auth.user?.punto_id" />
+
     <!-- Botones principales -->
     <div class="space-y-4">
       <RouterLink to="/pos/nueva-orden" class="pos-btn bg-orange-500 hover:bg-orange-600">
@@ -65,6 +68,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/store/index'
 import api from '@/services/api'
 import { ROLES_SOLO_POS, tieneRol } from '@/permisos.js'
+import EfectivoEnMano from '@/components/EfectivoEnMano.vue'
 
 const auth = useAuthStore()
 const soloPos = computed(() => tieneRol(auth.user, ROLES_SOLO_POS))
