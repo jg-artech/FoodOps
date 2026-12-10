@@ -15,7 +15,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - El vendedor registra el cobro en efectivo como orden en estado PENDIENTE_RECIBIR.
 - Solo quien tiene permiso de ROLES_ABRIR_CAJON confirma la recepción con POST /api/ordenes/{id}/confirmar-cobro. El efectivo entra al cuadre únicamente cuando la orden está COBRADA.
 - No existe efectivo sin orden: POST /api/ordenes/transacciones/ responde 400 si metodo_pago es efectivo y no hay orden_id.
-- El cierre de caja se bloquea si hay órdenes PENDIENTE_RECIBIR.
+- El cierre de caja se bloquea si hay órdenes PENDIENTE_RECIBIR o entregas de efectivo pendientes.
 - No se abre caja mientras la tienda tenga abierta una de un día anterior (409): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
 - Un vendedor no abre el cajón ni cancela ninguna orden.
 - Órdenes (POS) muestra las de hoy, con fecha y hora. Responsable, gerente de punto, gerente general y admin pueden ver todas las fechas (GET /api/ordenes/?periodo=todas; 403 para el resto). Sin periodo, el listado no filtra por fecha, porque Cocina, Cobros y el cierre de caja necesitan ver órdenes abiertas de días anteriores (2026-12-02).
@@ -27,6 +27,13 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Órdenes pagadas: pueden cancelarse desde Órdenes, pero la devolución al cliente NO existe todavía. Hasta que exista, la caja queda con sobrante. Regla operativa: no cancelar órdenes pagadas; devolver por el método manual y dejar la orden como está.
 - No se cancela una orden pagada de un día con caja cerrada. (Regla vigente; implementación pendiente.)
 - La devolución de dinero será un movimiento propio ligado a la orden, nunca un cambio de estado del cobro original.
+
+## Entregas de efectivo del vendedor al cajero (migración 018)
+- El vendedor registra cada entrega de efectivo al cajero (POST /api/caja/entregas-efectivo) y el cajero la confirma o la rechaza en el momento (PUT /api/caja/entregas-efectivo/{id}/confirmar). Cajero = ROLES_CONFIRMAR_COBRO; no hay rol de cajero.
+- Convive con confirmar-cobro: una entrega no cambia el estado_cobro de ninguna orden ni el cuadre de caja.
+- Efectivo por vendedor (GET /api/caja/efectivo-por-vendedor), en la caja en curso y con la misma regla de fecha que el cuadre: neto = recibido − vuelto de sus órdenes en efectivo PENDIENTE_RECIBIR y COBRADA, sin canceladas. En mano = neto − confirmado − pendiente. Diferencia = neto − confirmado: baja al entregar, no al confirmar un cobro.
+- No se entrega más que el efectivo en mano (422). Nadie resuelve su propia entrega (403). Una entrega resuelta no se edita ni se borra (409); la corrección es una entrega nueva. El rechazo exige observación; monto_contado es opcional e informativo.
+- El vendedor solo ve su efectivo y sus entregas (tarjeta "Efectivo en mano" en el POS). Responsable, gerente general y admin las resuelven en Caja; gerente_punto, que no entra a /caja, en Cobros pendientes.
 
 ## Cocina: personal y responsable por orden (migración 016)
 - El personal de cocina es un catálogo por tienda (tabla personal_cocina), sin vínculo con los usuarios del sistema. No se borra: se desactiva.
@@ -66,7 +73,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Frontend: Vue 3, Vite, Pinia. El build sale de foodops-web/dist y se sube al servidor, donde nginx lo sirve.
 - Las direcciones del servidor, las IPs y los dominios de producción están en la documentación de despliegue, no aquí. No los copies a ningún archivo del repositorio.
 - No hagas SSH, curl ni consultas SQL contra producción, salvo que Jorge lo pida de forma explícita para esa tarea.
-- Migración más reciente: 017_categorias_menu (local y producción).
+- Migración más reciente: 018_entregas_efectivo en local (2026-12-09). Producción sigue en 017_categorias_menu hasta desplegar.
 
 ## Reglas de trabajo
 - No hagas git push ni despliegues sin aprobación explícita de Jorge en el mensaje actual. Sin esa aprobación, Jorge lo hace a mano.
