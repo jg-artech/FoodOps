@@ -18,6 +18,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - El cierre de caja se bloquea, en este orden, por: entregas de efectivo pendientes (409), órdenes PENDIENTE_RECIBIR (400), vueltos pendientes de preparar (409), vueltos preparados sin entregar al cliente (409) e inventario de cierre sin completar (400).
 - No se abre caja mientras la tienda tenga abierta una de un día anterior (409, "Cierra la caja de ayer para abrir hoy"): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
 - Un vendedor no abre el cajón ni cancela ninguna orden.
+- Ninguna orden pasa a listo ni a entregado sin cobro confirmado (estado_cobro = cobrada), con cualquier método de pago: PUT /api/ordenes/{id}/status responde 409. Preparar la orden y asignar el responsable de cocina siguen permitidos sin cobro. En efectivo, el cobro se confirma con la entrega por lote. Cocina muestra "Esperando confirmación de efectivo" en lugar de LISTO (2026-12-10, commit local 210ceb6, sin desplegar).
 - Órdenes (POS) muestra las de hoy, con fecha y hora. Responsable, gerente de punto, gerente general y admin pueden ver todas las fechas (GET /api/ordenes/?periodo=todas; 403 para el resto). Sin periodo, el listado no filtra por fecha, porque Cocina, Cobros y el cierre de caja necesitan ver órdenes abiertas de días anteriores (2026-12-02).
 - La venta nunca depende de que el agente o la impresora funcionen.
 - Un trabajo ABRIR_CAJON caduca a los 120 segundos. El automático se crea una sola vez por entrega de efectivo confirmada (motivo entrega_efectivo), ya no por orden.
@@ -67,7 +68,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Mientras una tienda tenga impresora_activa = false, el ticket de venta se imprime con window.print() desde el navegador. Desde la migración 019 el ticket de venta sale al crear la orden en cualquier método de pago, así que ya no es una excepción (sección 7 del diseño). El ticket de vuelto nunca usa window.print().
 - Code page: CP858 (ESC t 19, codificación cp858), precedido de FS . (0x1C 0x2E) para cancelar el modo chino. Validado en papel en Centro el 2026-11-22, con prueba_impresora.py y con un ticket de venta real: ñ, acentos, ¡ y € salen bien. Reemplaza a CP850 (ESC t 2), que se probó el 2026-11-21 y no tiene €.
 - Requisito de la impresora: el modo chino debe estar desactivado en el panel (DIP "Chinese mode" = NO). Si se resetea la impresora, revisar este ajuste. El agente igual envía FS . en cada ticket.
-- Ticket de vuelto (tipo ticket_vuelto, migración 019): lo imprime el agente con escpos.ticket_vuelto (CP858, corte, sin pulso de cajón). Un agente anterior reporta error en ese tipo: actualizar el agente de cada tienda y probarlo en papel con prueba_corte --vuelto antes de desplegar. Sin desplegar.
+- Ticket de vuelto (tipo ticket_vuelto, migración 019): lo imprime el agente con escpos.ticket_vuelto (CP858, corte, sin pulso de cajón). Un agente anterior reporta error en ese tipo: actualizar el agente de cada tienda y probarlo en papel con prueba_corte --vuelto antes de desplegar. El agente de Centro se actualizó después del despliegue del 2026-12-10; Jordán y Auxiliar no lo tienen.
 - Corte al final del ticket: ESC d 4 + GS V 0 (0x1B 0x64 0x04 0x1D 0x56 0x00). Validado en la AON PR-350WF de Centro. El trabajo abrir_cajon no avanza ni corta.
 - Cortador trabado: la impresora puede marcar "cutter stuck". Procedimiento: FEED o reinicio de la impresora; si no destraba, girar el engranaje de la tapa indicada.
 - Prueba de code page en la PC de la tienda: python -m agente_impresion.prueba_impresora --ip <IP_IMPRESORA> desde tools/.
@@ -80,7 +81,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Frontend: Vue 3, Vite, Pinia. El build sale de foodops-web/dist y se sube al servidor, donde nginx lo sirve.
 - Las direcciones del servidor, las IPs y los dominios de producción están en la documentación de despliegue, no aquí. No los copies a ningún archivo del repositorio.
 - No hagas SSH, curl ni consultas SQL contra producción, salvo que Jorge lo pida de forma explícita para esa tarea.
-- Migración más reciente: 019_entrega_por_lote_y_vuelto en local (2026-12-09). Producción sigue en 017_categorias_menu; 018 y 019 se despliegan juntas.
+- Migración más reciente: 019_entrega_por_lote_y_vuelto, en local y en producción (desplegadas juntas 018 y 019 el 2026-12-10).
 
 ## Reglas de trabajo
 - No hagas git push ni despliegues sin aprobación explícita de Jorge en el mensaje actual. Sin esa aprobación, Jorge lo hace a mano.
@@ -97,7 +98,10 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 ## Estado al cierre de la última sesión
 
 **Producción**
-- Commit en producción: backend 986a3ea (2026-12-08), migración 017. Frontend 3738c0d (2026-12-09, solo rsync), bundle index-5c358c4b.js → index-6dcf9508.js; respaldo /root/frontend-dist-pre-precio-costillas/. El git del servidor sigue en 986a3ea y f79d9aa, 849b6d2 y 3738c0d no están en GitHub (sin push). Pendiente: purga de Cloudflare por Jorge y validación del precio de costillas.
+- Backend y base en producción: commit 1e41a1a, migración 019_entrega_por_lote_y_vuelto (018 y 019 aplicadas juntas). Desplegado el 2026-12-10 a las 15:25 UTC (creación del contenedor api). El despliegue se hizo antes de la ventana sin ventas planeada y sin el agente de Centro verificado en ese momento; el agente de Centro quedó actualizado después. El git del servidor está en 1e41a1a.
+- Frontend en producción: bundle index-9a8b2e25.js, servido desde el 2026-12-10. Purga de Cloudflare pendiente de confirmar por Jorge. Validación del precio de costillas en Cocina, pendiente.
+- Respaldo previo a 018 y 019: /root/backup_pre_018_019_20261210_1521.dump (28 tablas con datos, hash b8bb442c...63b64), con copia fuera del servidor en la PC de desarrollo (~/respaldos-foodops/). Frontend anterior en /root/frontend-dist-pre-018-019/.
+- El dump de verificación /tmp/verif.dump debe estar borrado. Si no lo está, borrarlo es un pendiente (en la PC de desarrollo no existía el 2026-12-10).
 - Montos en quetzales: el frontend formatea todos los importes con formatQ() de foodops-web/src/utils/moneda.js (Q1,234.50, -Q5.00). No usar "$", toFixed a mano ni Intl con GTQ. El ticket (utils/ticket.js) mantiene su propio formato con Q.
 - Tras desplegar frontend, purgar Cloudflare; los navegadores con la PWA abierta pueden necesitar cerrar y volver a abrir.
 - Cobro en efectivo verificado: el vendedor registra, el responsable confirma, el cuadre cuenta solo COBRADA.
@@ -140,4 +144,4 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 
 **Pendientes**
 - Devolución de órdenes pagadas (diseño pendiente).
-- Huecos en los estados de la orden: PUT /status no valida transiciones ni deja auditoría; se puede marcar entregada una orden sin pagar; POST /cancelar acepta órdenes en listo o entregado.
+- Huecos en los estados de la orden: PUT /status no valida transiciones ni deja auditoría; POST /cancelar acepta órdenes en listo o entregado.
