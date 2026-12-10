@@ -43,6 +43,14 @@ ROLES_VER_ORDENES_TODAS_FECHAS = ("resp_tienda", "gerente_punto", "gerente_gener
 # total_oculto = true. Evita que el vendedor reconstruya el total del día.
 ROLES_SOLO_IMPORTES_PROPIOS = ("tomador_orden",)
 
+# Roles que no cobran en efectivo (422 al crear una orden en efectivo), tengan
+# o no tienda, y que no aparecen en "Efectivo por vendedor" (migración 019).
+ROLES_SIN_COBRO_EFECTIVO = ("gerente_general", "admin")
+
+# Marcar el vuelto de una orden como entregado al cliente: quien entrega el
+# paquete (PUT /api/ordenes/{id}/vuelto-entregado).
+ROLES_MARCAR_VUELTO_ENTREGADO = ROLES_MARCAR_ENTREGADO
+
 # Responsable de preparar la orden en cocina (PUT /responsable-cocina).
 # Sin vínculo entre usuario y personal (decisión del 2026-11-25): el cocinero
 # elige a cualquier persona activa de su tienda, pero solo si la orden aún no

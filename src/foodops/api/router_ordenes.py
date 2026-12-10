@@ -28,7 +28,9 @@ from foodops.core.permisos_ordenes import (
     ROLES_CANCELAR,
     ROLES_MARCAR_ENTREGADO,
     ROLES_MARCAR_LISTO,
+    ROLES_MARCAR_VUELTO_ENTREGADO,
     ROLES_REASIGNAR_RESPONSABLE,
+    ROLES_SIN_COBRO_EFECTIVO,
     ROLES_SOLO_IMPORTES_PROPIOS,
     ROLES_SOLO_ORDENES_DE_HOY,
     ROLES_VER_ORDENES_TODAS_FECHAS,
@@ -39,6 +41,9 @@ from foodops.db.models import (
     ITEM_TIPO_PRODUCTO,
     NOMBRE_CARGO_ENTREGA,
     TOPE_CARGO_ENTREGA_DEFAULT,
+    VUELTO_ENTREGADO,
+    VUELTO_PREPARADO,
+    VUELTO_PREPARADO_MANUAL,
     DatosFacturacion,
     MetodoPago,
     Orden,
@@ -52,11 +57,9 @@ from foodops.db.models import (
 )
 from foodops.db.models_stock import ProductoComponente, ProductoMenu, TransaccionComponente
 from foodops.domain import autorizacion_cargo
-from foodops.domain.impresion import encolar_cajon_por_cobro
 from foodops.api.router_auth import verificar_password_con_bloqueo
 from foodops.domain.schemas import (
     CancelarCocinaRequest,
-    ConfirmarCobroRequest,
     CrearTransaccionRequest,
     DatosFacturaRequest,
     OrdenCreate,
@@ -143,6 +146,19 @@ def _datos_factura_por_orden(session, orden_ids):
     return {f.orden_id: _datos_factura_dict(f) for f in filas}
 
 
+def vuelto_pendiente_de_entregar(o: Orden) -> bool:
+    """La orden en efectivo tiene vuelto que el cliente aún no recibió
+    (migración 019). Solo cuenta en el flujo por lote: órdenes todavía
+    pendientes de recibir, o cobradas por una entrega (vuelto_monto). Las
+    cobradas antes con confirmar-cobro no tienen vuelto_monto y quedan fuera."""
+    if o.metodo_pago != MetodoPago.EFECTIVO or o.dinero_recibido is None:
+        return False
+    if not o.vuelto or float(o.vuelto) <= 0:
+        return False
+    en_flujo_por_lote = o.estado_cobro == ESTADO_COBRO_PENDIENTE or o.vuelto_monto is not None
+    return en_flujo_por_lote and o.vuelto_estado != VUELTO_ENTREGADO
+
+
 def _orden_dict(
     o, items, tomada_por_nombre=None, punto_nombre=None, confirmado_por_nombre=None,
     datos_factura=None,
@@ -173,6 +189,11 @@ def _orden_dict(
         "confirmado_por": o.confirmado_por,
         "confirmado_por_nombre": confirmado_por_nombre,
         "confirmado_at": str(o.confirmado_at) if o.confirmado_at else None,
+        # Vuelto por orden (migración 019): lo prepara el cajero al confirmar
+        # la entrega y se entrega al cliente con el paquete.
+        "vuelto_estado": o.vuelto_estado,
+        "vuelto_monto": float(o.vuelto_monto) if o.vuelto_monto is not None else None,
+        "vuelto_pendiente_entregar": vuelto_pendiente_de_entregar(o),
         # Responsable de cocina (migración 016): id y nombre actual.
         "responsable_cocina": (
             {"id": o.responsable_cocina.id, "nombre": o.responsable_cocina.nombre}
@@ -249,6 +270,12 @@ def crear_orden(
     """Crear nueva orden. punto_id y tomada_por vienen del token, nunca del cliente."""
     session = Session()
     try:
+        # Antes de exigir tienda: la regla vale tenga o no tienda el usuario.
+        if orden.metodo_pago == MetodoPago.EFECTIVO and current_user.rol in ROLES_SIN_COBRO_EFECTIVO:
+            raise HTTPException(
+                status_code=422,
+                detail="Tu rol no cobra en efectivo: el efectivo lo cobra un vendedor de la tienda",
+            )
         punto_id = exigir_punto_propio(current_user)
         # La tienda va en el número: con 3 tiendas vendiendo a la vez, un
         # sello de segundos no basta para que el número del ticket sea único.
@@ -483,6 +510,10 @@ def listar_ordenes(
             if solo_importes_propios and o.tomada_por != current_user.user_id:
                 d["total"] = None
                 d["total_oculto"] = True
+                # Recibido y vuelto también permiten reconstruir el total.
+                d["dinero_recibido"] = None
+                d["vuelto"] = None
+                d["vuelto_monto"] = None
                 # Los importes de cada item permiten reconstruir el total.
                 for item in d["items"]:
                     item["precio_unitario"] = None
@@ -650,6 +681,14 @@ def actualizar_estado_orden(
                 detail=(
                     "Asigna un responsable de cocina antes de marcar la orden como "
                     f"{nuevo_estado_enum.value}"
+                ),
+            )
+        if nuevo_estado_enum == OrdenEstado.ENTREGADO and vuelto_pendiente_de_entregar(orden):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"La orden tiene vuelto de Q{float(orden.vuelto):,.2f} sin entregar: "
+                    "marca primero \"Vuelto entregado\""
                 ),
             )
 
@@ -846,73 +885,84 @@ def _concepto_cobro(session, orden: Orden) -> dict:
 @router.post("/{orden_id}/confirmar-cobro")
 def confirmar_cobro_efectivo(
     orden_id: int,
-    body: ConfirmarCobroRequest,
     current_user: TokenData = Depends(requiere_rol(*_ROLES_CONFIRMAR_COBRO)),
 ):
-    """El responsable confirma lo que recibió de verdad al entregar la
-    orden en efectivo. Antes de esto, el dinero no entra al cuadre de caja
-    (ver _calcular_efectivo_esperado en router_caja.py)."""
+    """Reemplazado por la entrega por lote (migración 019): el efectivo de una
+    orden se confirma cuando el cajero confirma la entrega del vendedor que la
+    incluye (PUT /api/caja/entregas-efectivo/{id}/confirmar). Responde 409 a
+    toda orden en efectivo; se mantiene la ruta para dar un mensaje claro."""
     session = Session()
     try:
         orden = session.get(Orden, orden_id)
         if not orden:
             raise HTTPException(status_code=404, detail="Orden no encontrada")
         exigir_acceso_a_punto(current_user, orden.punto_id)
-
         if orden.metodo_pago != MetodoPago.EFECTIVO:
             raise HTTPException(status_code=400, detail="Esta orden no es en efectivo")
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "El efectivo ya no se confirma por orden: se confirma al recibir "
+                "la entrega del vendedor que incluye esta orden"
+            ),
+        )
+    finally:
+        session.close()
+
+
+@router.put("/{orden_id}/vuelto-entregado")
+def marcar_vuelto_entregado(
+    orden_id: int,
+    current_user: TokenData = Depends(requiere_rol(*ROLES_MARCAR_VUELTO_ENTREGADO)),
+):
+    """Quien entrega el paquete marca que el cliente recibió su vuelto. Solo
+    con el vuelto preparado (por ticket o a mano). La auditoría guarda el
+    responsable de cocina de la orden: el personal de cocina no inicia sesión."""
+    session = Session()
+    try:
+        orden = session.get(Orden, orden_id, with_for_update=True)
+        if not orden:
+            raise HTTPException(status_code=404, detail="Orden no encontrada")
+        exigir_acceso_a_punto(current_user, orden.punto_id)
         if orden.estado == OrdenEstado.CANCELADO:
-            raise HTTPException(status_code=400, detail="No se puede confirmar el cobro de una orden cancelada")
-        if orden.estado_cobro == ESTADO_COBRO_COBRADA:
-            raise HTTPException(status_code=400, detail="Esta orden ya fue cobrada")
-
-        orden.monto_recibido = float(body.monto_recibido)
-        orden.vuelto_entregado = float(body.vuelto_entregado)
-        orden.confirmado_por = current_user.user_id
-        orden.confirmado_at = datetime.utcnow()
-        orden.estado_cobro = ESTADO_COBRO_COBRADA
-
+            raise HTTPException(status_code=409, detail="La orden está cancelada")
+        if orden.vuelto_estado == VUELTO_ENTREGADO:
+            raise HTTPException(status_code=409, detail="El vuelto ya se marcó como entregado")
+        if orden.vuelto_estado not in (VUELTO_PREPARADO, VUELTO_PREPARADO_MANUAL):
+            raise HTTPException(
+                status_code=409,
+                detail="El vuelto todavía no está preparado: lo prepara el cajero al confirmar la entrega",
+            )
+        antes = orden.vuelto_estado
+        orden.vuelto_estado = VUELTO_ENTREGADO
+        orden.vuelto_entregado_at = datetime.utcnow()
         registrar_auditoria(
             session,
-            accion="CONFIRMAR_COBRO_EFECTIVO",
+            accion="VUELTO_ENTREGADO",
             entidad="orden",
             entidad_id=orden.id,
             usuario_id=current_user.user_id,
             punto_id=orden.punto_id,
             detalle={
                 "numero_orden": orden.numero_orden,
-                "monto_recibido": float(body.monto_recibido),
-                "vuelto_entregado": float(body.vuelto_entregado),
-                "vuelto_esperado": float(orden.vuelto) if orden.vuelto is not None else None,
-                # Concepto de lo recibido: productos y cargo de entrega (el
-                # cargo se cobra junto con la orden, por el mismo método).
-                "concepto": _concepto_cobro(session, orden),
+                "vuelto_monto": float(orden.vuelto_monto),
+                "antes": {"vuelto_estado": antes},
+                "despues": {"vuelto_estado": VUELTO_ENTREGADO},
+                "responsable_cocina_id": orden.responsable_cocina_id,
+                "estado_orden": orden.estado.value,
             },
         )
-        # Abre el cajón físico una sola vez por orden, solo si la tienda tiene
-        # cajon_activo (docs/DISENO_IMPRESION.md §7). Nunca bloquea el cobro:
-        # va en un SAVEPOINT y un fallo se descarta (§8).
-        encolar_cajon_por_cobro(session, orden, current_user.user_id)
         session.commit()
-
-        items = session.execute(select(OrdenItem).where(OrdenItem.orden_id == orden.id)).scalars().all()
-        punto = session.get(PuntoVenta, orden.punto_id)
-        confirmador = session.get(Usuario, current_user.user_id)
-        nombre_confirmador = (
-            (confirmador.nombre_completo or confirmador.username) if confirmador else None
-        )
-        return _orden_dict(
-            orden,
-            items,
-            punto_nombre=punto.nombre if punto else None,
-            confirmado_por_nombre=nombre_confirmador,
-            datos_factura=_datos_factura_por_orden(session, [orden.id]).get(orden.id),
-        )
+        return {
+            "id": orden.id,
+            "numero_orden": orden.numero_orden,
+            "vuelto_estado": orden.vuelto_estado,
+            "vuelto_monto": float(orden.vuelto_monto),
+            "vuelto_entregado_at": str(orden.vuelto_entregado_at),
+        }
     except HTTPException:
-        raise
-    except Exception as e:
         session.rollback()
-        raise HTTPException(status_code=400, detail=str(e))
+        raise
     finally:
         session.close()
 

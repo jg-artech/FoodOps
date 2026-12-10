@@ -178,14 +178,6 @@ class OrdenCreate(BaseModel):
         return normalizar_cliente_nombre(v)
 
 
-class ConfirmarCobroRequest(BaseModel):
-    """Lo que el responsable confirma al recibir el efectivo físicamente -
-    puede diferir del dinero_recibido/vuelto que estimó el vendedor al
-    crear la orden, por eso son campos obligatorios y no se copian solos."""
-    monto_recibido: Precio
-    vuelto_entregado: Precio
-
-
 MOTIVO_CANCELACION_MIN = 5
 MOTIVO_CANCELACION_MAX = 200
 

@@ -329,10 +329,19 @@ class ReporteConsumoResponse(BaseModel):
 
 
 class EntregaEfectivoCreate(BaseModel):
-    """El vendedor declara cuánto entrega. Vendedor, tienda y caja salen de
-    la sesión, no del cuerpo."""
+    """El vendedor entrega un lote de sus órdenes en efectivo. monto_declarado
+    debe igualar la suma de recibido de esas órdenes. Vendedor, tienda y caja
+    salen de la sesión, no del cuerpo."""
     model_config = {"extra": "forbid"}
-    monto: MontoPositivo
+    orden_ids: list[int] = Field(min_length=1, max_length=200)
+    monto_declarado: MontoPositivo
+
+    @field_validator("orden_ids")
+    @classmethod
+    def _sin_repetidas(cls, v):
+        if len(set(v)) != len(v):
+            raise PydanticCustomError("ordenes_repetidas", "Una orden va una sola vez en la entrega")
+        return v
 
 
 class EntregaEfectivoResolver(BaseModel):

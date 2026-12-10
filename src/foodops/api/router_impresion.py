@@ -18,7 +18,7 @@ from sqlalchemy import create_engine, or_, and_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from foodops.api.router_ordenes import ESTADO_COBRO_PENDIENTE, _orden_dict
+from foodops.api.router_ordenes import _orden_dict
 from foodops.core.audit import registrar_auditoria
 from foodops.core.auth import (
     TokenData,
@@ -30,15 +30,17 @@ from foodops.core.auth import (
 from foodops.core.auth_agente import AgenteData, hash_token_agente, requiere_agente
 from foodops.core.config import settings
 from foodops.core.permisos_ordenes import ROLES_SOLO_ORDENES_DE_HOY
+from foodops.domain.impresion import es_reimpresion_vuelto
 from foodops.utils.timeutils import limites_hoy_guatemala
 from foodops.db.models import (
-    MetodoPago,
     TRABAJO_ESTADO_ERROR,
     TRABAJO_ESTADO_IMPRIMIENDO,
     TRABAJO_ESTADO_OK,
     TRABAJO_ESTADO_PENDIENTE,
     TRABAJO_TIPO_ABRIR_CAJON,
     TRABAJO_TIPO_TICKET,
+    TRABAJO_TIPO_TICKET_VUELTO,
+    VUELTO_PREPARADO,
     Orden,
     OrdenItem,
     PuntoVenta,
@@ -94,11 +96,9 @@ ERROR_CADUCADO = "caducado"
 
 MOTIVO_MIN_CARACTERES = 5
 
-# Códigos de los 409 de POST /ticket. El frontend decide por el código, nunca
-# por el texto: IMPRIMIR_INACTIVA -> window.print() de siempre;
-# PENDIENTE_RECIBIR -> esperar a confirmar-cobro, sin fallback.
+# Código del 409 de POST /ticket. El frontend decide por el código, nunca
+# por el texto: IMPRIMIR_INACTIVA -> window.print() de siempre.
 COD_IMPRIMIR_INACTIVA = "IMPRIMIR_INACTIVA"
-COD_PENDIENTE_RECIBIR = "PENDIENTE_RECIBIR"
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +135,7 @@ def _trabajo_dict(t: TrabajoImpresion, incluir_payload: bool = False) -> dict:
         "estado": t.estado,
         "motivo": t.motivo,
         "orden_id": t.orden_id,
+        "entrega_id": t.entrega_id,
         "solicitado_por": t.solicitado_por,
         "created_at": str(t.created_at) if t.created_at else None,
         "tomado_at": str(t.tomado_at) if t.tomado_at else None,
@@ -173,6 +174,30 @@ def _payload_ticket(session, orden: Orden, punto: PuntoVenta) -> dict:
     # impresión: el ticket no es factura.
     orden_d.pop("datos_factura", None)
     return {"version": 1, "orden": orden_d}
+
+
+def _marcar_vuelto_preparado(session, trabajo: TrabajoImpresion) -> None:
+    """El ticket de vuelto salió: la orden pasa a 'preparado'. Solo si sigue
+    pendiente de preparar (un ok tardío de un ticket viejo no cambia nada)."""
+    orden = session.get(Orden, trabajo.orden_id, with_for_update=True) if trabajo.orden_id else None
+    if orden is None or orden.vuelto_estado is not None or orden.vuelto_monto is None:
+        return
+    orden.vuelto_estado = VUELTO_PREPARADO
+    orden.vuelto_preparado_at = datetime.utcnow()
+    registrar_auditoria(
+        session,
+        accion="VUELTO_PREPARADO",
+        entidad="orden",
+        entidad_id=orden.id,
+        punto_id=orden.punto_id,
+        detalle={
+            "numero_orden": orden.numero_orden,
+            "vuelto_monto": float(orden.vuelto_monto),
+            "trabajo_id": trabajo.id,
+            "antes": {"vuelto_estado": None},
+            "despues": {"vuelto_estado": VUELTO_PREPARADO},
+        },
+    )
 
 
 def _cajon_caducado(t: TrabajoImpresion, ahora: datetime) -> bool:
@@ -275,6 +300,13 @@ def agente_resultado(
         trabajo.error = body.error if body.estado == "error" else None
         trabajo.completado_at = datetime.utcnow()
 
+        if (
+            trabajo.tipo == TRABAJO_TIPO_TICKET_VUELTO
+            and trabajo.estado == TRABAJO_ESTADO_OK
+            and not es_reimpresion_vuelto(trabajo)
+        ):
+            _marcar_vuelto_preparado(session, trabajo)
+
         if trabajo.estado == TRABAJO_ESTADO_ERROR:
             registrar_auditoria(
                 session,
@@ -328,12 +360,12 @@ def crear_trabajo_ticket(
     """Encola un TICKET. NUNCA crea ABRIR_CAJON: imprimir o reimprimir no
     abre el cajón bajo ninguna circunstancia (§7).
 
-    Dos 409, en este orden y con detail = {"codigo", "mensaje"}:
-    1. IMPRIMIR_INACTIVA: la tienda no tiene impresora por agente. Va primero
-       para que una tienda sin agente siga imprimiendo con window.print()
-       como siempre, también las órdenes en efectivo aún sin confirmar.
-    2. PENDIENTE_RECIBIR: orden en efectivo pendiente_recibir; con agente,
-       el ticket de efectivo se imprime después de confirmar-cobro (§7, §12)."""
+    409 IMPRIMIR_INACTIVA (detail = {"codigo", "mensaje"}) si la tienda no
+    tiene impresora por agente: el frontend cae a window.print().
+
+    Desde la migración 019 el ticket de venta sale desde que se crea la
+    orden, también en efectivo: el cobro se confirma después, por lote, y el
+    cliente no espera esa entrega para llevarse su ticket (§7)."""
     session = Session()
     try:
         orden = session.get(Orden, body.orden_id)
@@ -349,19 +381,6 @@ def crear_trabajo_ticket(
                 detail={
                     "codigo": COD_IMPRIMIR_INACTIVA,
                     "mensaje": "Esta tienda no tiene impresora por agente activa",
-                },
-            )
-
-        if (
-            orden.metodo_pago == MetodoPago.EFECTIVO
-            and orden.estado_cobro == ESTADO_COBRO_PENDIENTE
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "codigo": COD_PENDIENTE_RECIBIR,
-                    "mensaje": "Orden en efectivo pendiente de recibir: "
-                               "confirme el cobro antes de imprimir",
                 },
             )
 

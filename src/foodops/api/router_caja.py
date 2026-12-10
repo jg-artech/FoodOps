@@ -18,15 +18,25 @@ from foodops.core.auth import (
     resolver_punto_id,
 )
 from foodops.core.config import settings
-from foodops.db.models import Orden, OrdenEstado, PuntoVenta, TransaccionVenta
+from foodops.db.models import (
+    VUELTO_ENTREGADO,
+    VUELTO_PREPARADO,
+    VUELTO_PREPARADO_MANUAL,
+    Orden,
+    OrdenEstado,
+    PuntoVenta,
+    TransaccionVenta,
+)
 # Mismo patrón que router_gerencia.py importando de router_stock: reutiliza
 # el valor en vez de duplicar el literal "cobrada" en dos archivos.
 from foodops.api.router_ordenes import ESTADO_COBRO_COBRADA, ESTADO_COBRO_PENDIENTE
 from foodops.db.models_caja import (
+    ENTREGA_CONFIRMADA,
     ENTREGA_PENDIENTE,
     CajaDiaria,
     Desperdicio,
     EntregaEfectivo,
+    EntregaOrden,
     FondoRepartidor,
     Gasto,
     InventarioDetalle,
@@ -194,10 +204,13 @@ def _fondo_dict(f: FondoRepartidor) -> dict:
     }
 
 
-def _ventas_efectivo_cobradas(session, caja: CajaDiaria):
-    """Efectivo de ventas del día de la caja que ya entró al cuadre: órdenes
-    COBRADA y no canceladas (ver _calcular_efectivo_esperado)."""
+def _ventas_efectivo_por_orden(session, caja: CajaDiaria):
+    """Efectivo cobrado por orden con confirmar-cobro, antes de la entrega por
+    lote (migración 019): órdenes COBRADA, no canceladas, del día de la caja,
+    que no están en ninguna entrega. Mantiene el cuadre de una caja abierta
+    al desplegar la 019."""
     day_start, day_end = _day_bounds(caja.fecha)
+    en_alguna_entrega = select(EntregaOrden.orden_id)
     return session.execute(
         select(func.coalesce(func.sum(TransaccionVenta.precio_venta), 0))
         .select_from(TransaccionVenta)
@@ -209,8 +222,42 @@ def _ventas_efectivo_cobradas(session, caja: CajaDiaria):
             TransaccionVenta.created_at < day_end,
             Orden.estado_cobro == ESTADO_COBRO_COBRADA,
             Orden.estado != OrdenEstado.CANCELADO,
+            Orden.id.not_in(en_alguna_entrega),
         )
     ).scalar_one()
+
+
+def _efectivo_de_entregas(session, caja: CajaDiaria) -> Decimal:
+    """Efectivo de las entregas confirmadas en la caja: recibido de sus
+    órdenes menos el vuelto ya entregado al cliente. Sin órdenes canceladas
+    (igual que antes: cancelar una orden pagada deja sobrante)."""
+    base = (
+        select(EntregaOrden.recibido, Orden.vuelto_monto, Orden.vuelto_estado)
+        .join(EntregaEfectivo, EntregaEfectivo.id == EntregaOrden.entrega_id)
+        .join(Orden, Orden.id == EntregaOrden.orden_id)
+        .where(
+            EntregaEfectivo.caja_id == caja.id,
+            EntregaEfectivo.estado == ENTREGA_CONFIRMADA,
+            EntregaOrden.activa.is_(True),
+            Orden.estado != OrdenEstado.CANCELADO,
+        )
+    ).subquery()
+    recibido, vuelto = session.execute(
+        select(
+            func.coalesce(func.sum(base.c.recibido), 0),
+            func.coalesce(
+                func.sum(base.c.vuelto_monto).filter(base.c.vuelto_estado == VUELTO_ENTREGADO), 0
+            ),
+        )
+    ).one()
+    return Decimal(str(recibido)) - Decimal(str(vuelto))
+
+
+def _ventas_efectivo_cobradas(session, caja: CajaDiaria) -> Decimal:
+    """Efectivo de ventas que ya entró al cuadre de la caja: entregas
+    confirmadas (recibido − vuelto entregado) más lo cobrado por orden antes
+    de la 019."""
+    return _efectivo_de_entregas(session, caja) + Decimal(str(_ventas_efectivo_por_orden(session, caja)))
 
 
 def _calcular_efectivo_esperado(session, caja: CajaDiaria) -> Decimal:
@@ -321,8 +368,8 @@ def abrir_caja(
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"La caja del {anterior.fecha:%d/%m/%Y} sigue abierta. "
-                    "Ciérrela antes de abrir la de hoy."
+                    "Cierra la caja de ayer para abrir hoy "
+                    f"(la del {anterior.fecha:%d/%m/%Y} sigue abierta)."
                 ),
             )
 
@@ -444,7 +491,25 @@ def cerrar_caja(
         punto_id = exigir_punto_propio(current_user)
         caja = _get_caja_abierta(session, punto_id)
 
-        # No se puede cerrar con efectivo sin confirmar: cada orden
+        # No se cierra con entregas de efectivo sin confirmar ni rechazar
+        # (migraciones 018 y 019): el cajero las resuelve antes de cerrar.
+        # Va primero: sus órdenes siguen PENDIENTE_RECIBIR hasta confirmarla.
+        entregas_pendientes = session.execute(
+            select(func.count(EntregaEfectivo.id)).where(
+                EntregaEfectivo.caja_id == caja.id,
+                EntregaEfectivo.estado == ENTREGA_PENDIENTE,
+            )
+        ).scalar_one()
+        if entregas_pendientes:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"No se puede cerrar la caja: hay {entregas_pendientes} entrega(s) "
+                    "de efectivo sin confirmar"
+                ),
+            )
+
+        # Tampoco con efectivo sin confirmar: cada orden
         # PENDIENTE_RECIBIR es dinero que, hasta este momento, nadie ha
         # verificado que realmente llegó a la caja.
         pendientes = session.execute(
@@ -463,20 +528,20 @@ def cerrar_caja(
                 ),
             )
 
-        # Tampoco con entregas de efectivo sin confirmar ni rechazar
-        # (migración 018): el cajero las resuelve antes de cerrar.
-        entregas_pendientes = session.execute(
-            select(func.count(EntregaEfectivo.id)).where(
-                EntregaEfectivo.caja_id == caja.id,
-                EntregaEfectivo.estado == ENTREGA_PENDIENTE,
+        # Ni con vueltos preparados que el cliente aún no recibe (019).
+        vueltos_sin_entregar = session.execute(
+            select(func.count(Orden.id)).where(
+                Orden.punto_id == punto_id,
+                Orden.vuelto_estado.in_((VUELTO_PREPARADO, VUELTO_PREPARADO_MANUAL)),
+                Orden.estado != OrdenEstado.CANCELADO,
             )
         ).scalar_one()
-        if entregas_pendientes:
+        if vueltos_sin_entregar:
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"No se puede cerrar la caja: hay {entregas_pendientes} entrega(s) "
-                    "de efectivo sin confirmar"
+                    f"No se puede cerrar la caja: hay {vueltos_sin_entregar} vuelto(s) "
+                    "preparado(s) sin entregar al cliente"
                 ),
             )
 
