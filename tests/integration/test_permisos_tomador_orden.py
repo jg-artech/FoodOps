@@ -461,6 +461,11 @@ PERMITIDAS_VENDEDOR = {
     ("GET", "/api/productos-menu"),
     # Categorías activas y su orden para Nueva orden (migración 017); solo lectura.
     ("GET", "/api/config/categorias"),
+    # Entregas de efectivo (migración 018): el vendedor registra las suyas y
+    # ve solo su efectivo y sus entregas. Confirmar sigue en 403.
+    ("POST", "/api/caja/entregas-efectivo"),
+    ("GET", "/api/caja/entregas-efectivo"),
+    ("GET", "/api/caja/efectivo-por-vendedor"),
     ("POST", "/api/impresion/ticket"),
     ("GET", "/api/impresion/trabajos"),
     ("POST", "/api/impresion/trabajos/{trabajo_id}/reintentar"),
