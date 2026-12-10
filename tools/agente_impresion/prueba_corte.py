@@ -10,6 +10,11 @@ Uso, en una CONSOLA, desde la carpeta tools\\:
     python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --mostrar
     python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA>
     python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --sin-corte
+    python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --vuelto
+
+--vuelto imprime un ticket de vuelto de ejemplo (escpos.ticket_vuelto, el
+mismo del agente): orden, cliente, total Q60.00, recibido Q100.00 y
+"VUELTO: Q40.00". Es la prueba en papel previa al backend 019.
 
 --mostrar no imprime: muestra los bytes finales que enviaría.
 --sin-corte imprime el mismo ticket sin avance ni corte, como control: si
@@ -76,8 +81,25 @@ def payload_de_prueba() -> dict:
     }
 
 
-def datos_de_prueba(sin_corte: bool = False) -> bytes:
-    datos = escpos.ticket(payload_de_prueba())
+def payload_vuelto_de_prueba() -> dict:
+    return {
+        "version": 1,
+        "vuelto": {
+            "numero_orden": "PRUEBA-VUELTO",
+            "cliente_nombre": "Prueba de vuelto",
+            "punto_nombre": "Prueba de vuelto",
+            "vendedor_nombre": "Prueba",
+            "total": 60,
+            "recibido": 100,
+            "vuelto": 40,
+            "reimpresion": False,
+            "creado_at": datetime.utcnow().isoformat(),
+        },
+    }
+
+
+def datos_de_prueba(sin_corte: bool = False, vuelto: bool = False) -> bytes:
+    datos = escpos.ticket_vuelto(payload_vuelto_de_prueba()) if vuelto else escpos.ticket(payload_de_prueba())
     if sin_corte:
         assert datos.endswith(FIN_ESPERADO)
         datos = datos[: -len(FIN_ESPERADO)]
@@ -96,6 +118,7 @@ def main(argv=None) -> int:
     p.add_argument("--variante", type=str.upper, choices=sorted(VARIANTES),
                    help="Imprime solo esa variante de comando de corte")
     p.add_argument("--variantes", action="store_true", help="Lista las variantes y sale")
+    p.add_argument("--vuelto", action="store_true", help="Ticket de vuelto de ejemplo (migración 019)")
     a = p.parse_args(argv)
 
     if a.variantes:
@@ -105,7 +128,7 @@ def main(argv=None) -> int:
     if a.variante:
         datos = datos_variante(a.variante)
     else:
-        datos = datos_de_prueba(a.sin_corte)
+        datos = datos_de_prueba(a.sin_corte, a.vuelto)
     print(f"Bytes finales: {datos[-6:].hex(' ').upper()}")
     if not a.sin_corte and not a.variante:
         print(f"Esperado:      {FIN_ESPERADO.hex(' ').upper()} (ESC d 4 + GS V 0)")

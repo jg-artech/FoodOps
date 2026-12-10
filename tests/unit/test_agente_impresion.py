@@ -930,3 +930,14 @@ def test_prueba_corte_lista_variantes(capsys):
     assert pc.main(["--variantes"]) == 0
     salida = capsys.readouterr().out
     assert all(f"{l}: " in salida for l in "ABCDEFGH")
+
+
+def test_prueba_corte_vuelto_usa_el_ticket_de_vuelto_del_agente(capsys):
+    from agente_impresion import prueba_corte as pc
+
+    datos = pc.datos_de_prueba(vuelto=True)
+    assert b"VUELTO: Q40.00" in datos and b"Q100.00" in datos
+    assert datos.endswith(pc.FIN_ESPERADO)
+    assert escpos.PULSO_CAJON not in datos
+    assert pc.main(["--vuelto", "--mostrar"]) == 0
+
