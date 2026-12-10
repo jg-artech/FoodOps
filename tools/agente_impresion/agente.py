@@ -269,6 +269,8 @@ def bytes_para_trabajo(trabajo: dict, config: Config) -> bytes:
     tipo = trabajo.get("tipo")
     if tipo == "ticket":
         return escpos.ticket(trabajo.get("payload"), config.ancho_columnas, config.nombre_negocio)
+    if tipo == "ticket_vuelto":
+        return escpos.ticket_vuelto(trabajo.get("payload"), config.ancho_columnas, config.nombre_negocio)
     if tipo == "abrir_cajon":
         return escpos.abrir_cajon()
     raise ValueError(f"Tipo de trabajo desconocido: {tipo!r}")

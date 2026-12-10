@@ -358,6 +358,50 @@ def test_cajon_falla_e_impresion_ok():
     assert api.reportes[1][:2] == (2, "error")
 
 
+_PAYLOAD_VUELTO = {"version": 1, "vuelto": {
+    "orden_id": 7, "numero_orden": "ORD-2-20261209120000", "cliente_nombre": "Ana López",
+    "punto_nombre": "Local Centro", "vendedor_nombre": "Vendedor Uno",
+    "total": 60.0, "recibido": 100.0, "vuelto": 40.0, "reimpresion": False,
+    "creado_at": "2026-12-09T18:00:00",
+}}
+
+
+def test_ticket_vuelto_lleva_orden_cliente_total_recibido_y_vuelto():
+    datos = escpos.ticket_vuelto(_PAYLOAD_VUELTO)
+    texto = datos.decode("cp858")
+    for esperado in ("ORD-2-20261209120000", "Ana López", "Q60.00", "Q100.00", "VUELTO: Q40.00",
+                     "Recibido:", "Vendedor Uno", "Leña"):
+        assert esperado in texto
+    assert "REIMPRESIÓN" not in texto
+    assert escpos.PULSO_CAJON not in datos  # no abre el cajón
+    assert datos.startswith(escpos.INICIALIZAR + escpos.CANCELAR_MODO_CHINO + escpos.SELECCIONAR_CODE_PAGE)
+    assert datos.endswith(escpos.ALIMENTAR_ANTES_CORTE + escpos.CORTE_TOTAL)
+
+
+def test_ticket_vuelto_reimpreso_lo_dice():
+    payload = {"version": 1, "vuelto": {**_PAYLOAD_VUELTO["vuelto"], "reimpresion": True}}
+    assert "REIMPRESIÓN" in escpos.ticket_vuelto(payload).decode("cp858")
+
+
+def test_ticket_vuelto_no_permite_inyectar_comandos():
+    payload = {"version": 1, "vuelto": {**_PAYLOAD_VUELTO["vuelto"], "cliente_nombre": "X\x1bp\x00\x19\xfa"}}
+    assert escpos.PULSO_CAJON not in escpos.ticket_vuelto(payload)
+
+
+@pytest.mark.parametrize("payload", [None, {}, {"orden": {}}, {"vuelto": "texto"}])
+def test_ticket_vuelto_rechaza_payload_invalido(payload):
+    with pytest.raises(ValueError):
+        escpos.ticket_vuelto(payload)
+
+
+def test_agente_imprime_ticket_vuelto_y_reporta_ok():
+    api = ApiMock([{"id": 9, "tipo": "ticket_vuelto", "payload": _PAYLOAD_VUELTO}])
+    imp = ImpresoraMock()
+    Agente(_config(), api, imp).ciclo()
+    assert len(imp.enviados) == 1 and b"VUELTO: Q40.00" in imp.enviados[0]
+    assert api.reportes[0] == (9, "ok", None)
+
+
 def test_tipo_desconocido_se_reporta_como_error_sin_imprimir():
     api = ApiMock([{"id": 5, "tipo": "comanda", "payload": {}}])
     imp = ImpresoraMock()

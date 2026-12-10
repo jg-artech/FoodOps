@@ -162,5 +162,44 @@ def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Le
     return b"".join(out)
 
 
+def ticket_vuelto(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Leña") -> bytes:
+    """Ticket de vuelto (migración 019): lo imprime el cajero al confirmar la
+    entrega del vendedor y va con el vuelto de la orden hasta el cliente.
+    No abre el cajón; avanza y corta como el ticket de venta."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("vuelto"), dict):
+        raise ValueError("Payload de ticket de vuelto inválido: se esperaba JSON con 'vuelto'")
+    v = payload["vuelto"]
+    sep = _linea("-" * ancho)
+    out = [INICIALIZAR, CANCELAR_MODO_CHINO, SELECCIONAR_CODE_PAGE]
+
+    out += [ALINEAR_CENTRO, NEGRITA_ON]
+    out += [_linea(t) for t in _partir(nombre_negocio, ancho)]
+    if v.get("punto_nombre"):
+        out += [_linea(t) for t in _partir(v["punto_nombre"], ancho)]
+    out += [NEGRITA_OFF, _linea(_fecha_local(v.get("creado_at")))]
+    if v.get("reimpresion"):
+        out += [NEGRITA_ON, _linea("REIMPRESIÓN"), NEGRITA_OFF]
+    out += [ALINEAR_IZQ, sep]
+
+    out += [_linea(t) for t in _fila("Orden:", v.get("numero_orden") or "", ancho)]
+    out += [NEGRITA_ON, DOBLE_ALTO]
+    out += [_linea(t) for t in _fila("Cliente:", v.get("cliente_nombre") or "", ancho)]
+    out += [TAMANO_NORMAL, NEGRITA_OFF]
+    if v.get("vendedor_nombre"):
+        out += [_linea(t) for t in _fila("Vendedor:", v["vendedor_nombre"], ancho)]
+    out += [sep]
+    out += [_linea(t) for t in _fila("Total:", _q(v.get("total")), ancho)]
+    if v.get("recibido") is not None:
+        out += [_linea(t) for t in _fila("Recibido:", _q(v.get("recibido")), ancho)]
+    out += [_linea(t) for t in _fila("Vuelto:", _q(v.get("vuelto")), ancho)]
+    out += [sep]
+
+    out += [ALINEAR_CENTRO, NEGRITA_ON, DOBLE_ALTO]
+    out += [_linea(t) for t in _partir(f"VUELTO: {_q(v.get('vuelto'))}", ancho)]
+    out += [TAMANO_NORMAL, NEGRITA_OFF, ALINEAR_IZQ]
+    out += [ALIMENTAR_ANTES_CORTE, CORTE_TOTAL]
+    return b"".join(out)
+
+
 def abrir_cajon() -> bytes:
     return INICIALIZAR + PULSO_CAJON

@@ -9,8 +9,14 @@ Hace falta porque el backend (en la nube) no puede alcanzar la IP privada
 de la impresora, y el navegador no puede abrir un socket TCP crudo.
 
 - Solo biblioteca estándar de Python 3.10+ (sin `pip install`).
-- Dos tipos de trabajo: `ticket` (JSON de la orden → ESC/POS) y
-  `abrir_cajon` (pulso `1B 70 00 19 FA`, probado en la AON PR-350WF).
+- Tres tipos de trabajo: `ticket` (JSON de la orden → ESC/POS),
+  `ticket_vuelto` (vuelto de una orden, al confirmar la entrega del
+  vendedor; migración 019) y `abrir_cajon` (pulso `1B 70 00 19 FA`,
+  probado en la AON PR-350WF).
+- Un agente anterior a `ticket_vuelto` reporta esos trabajos como error
+  ("Tipo de trabajo desconocido") y el vuelto queda pendiente de preparar
+  en Caja. Actualizar `agente.py` y `escpos.py` en la PC de la tienda y
+  probar el ticket de vuelto en papel antes de desplegar el backend 019.
 - El backend nunca manda HTML: el agente arma los bytes a partir del JSON.
 
 ## Configuración (solo variables de entorno)
