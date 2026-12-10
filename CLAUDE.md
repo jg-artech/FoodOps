@@ -18,7 +18,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - El cierre de caja se bloquea, en este orden, por: entregas de efectivo pendientes (409), órdenes PENDIENTE_RECIBIR (400), vueltos pendientes de preparar (409), vueltos preparados sin entregar al cliente (409) e inventario de cierre sin completar (400).
 - No se abre caja mientras la tienda tenga abierta una de un día anterior (409, "Cierra la caja de ayer para abrir hoy"): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
 - Un vendedor no abre el cajón ni cancela ninguna orden.
-- Ninguna orden pasa a listo ni a entregado sin cobro confirmado (estado_cobro = cobrada), con cualquier método de pago: PUT /api/ordenes/{id}/status responde 409. Preparar la orden y asignar el responsable de cocina siguen permitidos sin cobro. En efectivo, el cobro se confirma con la entrega por lote. Cocina muestra "Esperando confirmación de efectivo" en lugar de LISTO (2026-12-10, commit local 210ceb6, sin desplegar).
+- Ninguna orden pasa a listo ni a entregado sin cobro confirmado (estado_cobro = cobrada), con cualquier método de pago: PUT /api/ordenes/{id}/status responde 409. Preparar la orden y asignar el responsable de cocina siguen permitidos sin cobro. En efectivo, el cobro se confirma con la entrega por lote. Desplegada en producción en 1107649 (fix 210ceb6) y verificada el 2026-12-10 con una orden real en efectivo: asignar responsable deja la orden en preparando, Cocina muestra "Esperando confirmación de efectivo" con LISTO deshabilitado, y LISTO se habilita tras confirmar la entrega.
 - Órdenes (POS) muestra las de hoy, con fecha y hora. Responsable, gerente de punto, gerente general y admin pueden ver todas las fechas (GET /api/ordenes/?periodo=todas; 403 para el resto). Sin periodo, el listado no filtra por fecha, porque Cocina, Cobros y el cierre de caja necesitan ver órdenes abiertas de días anteriores (2026-12-02).
 - La venta nunca depende de que el agente o la impresora funcionen.
 - Un trabajo ABRIR_CAJON caduca a los 120 segundos. El automático se crea una sola vez por entrega de efectivo confirmada (motivo entrega_efectivo), ya no por orden.
@@ -98,10 +98,11 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 ## Estado al cierre de la última sesión
 
 **Producción**
-- Backend y base en producción: commit 1e41a1a, migración 019_entrega_por_lote_y_vuelto (018 y 019 aplicadas juntas). Desplegado el 2026-12-10 a las 15:25 UTC (creación del contenedor api). El despliegue se hizo antes de la ventana sin ventas planeada y sin el agente de Centro verificado en ese momento; el agente de Centro quedó actualizado después. El git del servidor está en 1e41a1a.
-- Frontend en producción: bundle index-9a8b2e25.js, servido desde el 2026-12-10. Purga de Cloudflare pendiente de confirmar por Jorge. Validación del precio de costillas en Cocina, pendiente.
-- Respaldo previo a 018 y 019: /root/backup_pre_018_019_20261210_1521.dump (28 tablas con datos, hash b8bb442c...63b64), con copia fuera del servidor en la PC de desarrollo (~/respaldos-foodops/). Frontend anterior en /root/frontend-dist-pre-018-019/.
-- El dump de verificación /tmp/verif.dump debe estar borrado. Si no lo está, borrarlo es un pendiente (en la PC de desarrollo no existía el 2026-12-10).
+- Backend en producción: commit 1107649 (fix de cobro 210ceb6 más docs), desplegado el 2026-12-10; contenedor api recreado a las 22:41 UTC, sin migraciones. La base sigue en 019_entrega_por_lote_y_vuelto. El git del servidor está en 1107649.
+- Frontend en producción: bundle index-b3c33b0e.js (CSS index-f0002211.css), servido desde el 2026-12-10. Purga de Cloudflare pendiente de confirmar por Jorge. Validación del precio de costillas en Cocina, pendiente.
+- Respaldo previo al fix de cobro: /root/backup_pre_cobro_20261210_2153.dump (30 tablas con datos, sha256 2576b407...bd82), sin copia fuera del servidor. Frontend anterior en /root/frontend-dist-pre-cobro/ (index-9a8b2e25.js).
+- Historial, despliegue de 018 y 019 (2026-12-10, 15:25 UTC): backend 1e41a1a y bundle index-9a8b2e25.js. Se hizo antes de la ventana sin ventas planeada y sin el agente de Centro verificado en ese momento; el agente de Centro quedó actualizado después. Respaldo /root/backup_pre_018_019_20261210_1521.dump (28 tablas con datos, hash b8bb442c...63b64), con copia en la PC de desarrollo (~/respaldos-foodops/). Frontend anterior en /root/frontend-dist-pre-018-019/.
+- El dump de verificación /tmp/verif.dump no existe ni en la PC de desarrollo ni en el servidor (revisado el 2026-12-10).
 - Montos en quetzales: el frontend formatea todos los importes con formatQ() de foodops-web/src/utils/moneda.js (Q1,234.50, -Q5.00). No usar "$", toFixed a mano ni Intl con GTQ. El ticket (utils/ticket.js) mantiene su propio formato con Q.
 - Tras desplegar frontend, purgar Cloudflare; los navegadores con la PWA abierta pueden necesitar cerrar y volver a abrir.
 - Cobro en efectivo verificado: el vendedor registra, el responsable confirma, el cuadre cuenta solo COBRADA.
@@ -143,5 +144,6 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Rotación de JWT_SECRET y SECRET_KEY (ver documentación de despliegue).
 
 **Pendientes**
+- frontend-dist del servidor: /opt/FoodOps/frontend-dist está versionado en git, y git status en el servidor muestra archivos borrados (index-0fe54d89.js, index-f67d0f70.css, registerSW.js, workbox-9c191d2f.js, *:Zone.Identifier) y sin rastrear (bundles nuevos subidos por rsync). Explicarlo en el registro del despliegue antes de hacer otro reset en el servidor: un reset --keep falla si un commit toca esos archivos.
 - Devolución de órdenes pagadas (diseño pendiente).
 - Huecos en los estados de la orden: PUT /status no valida transiciones ni deja auditoría; POST /cancelar acepta órdenes en listo o entregado.
