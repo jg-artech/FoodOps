@@ -36,7 +36,7 @@
     </div>
 
     <!-- Diferencia por vendedor -->
-    <div v-if="vendedores.length" class="bg-white rounded-xl border border-gray-200 p-4">
+    <div v-if="!soloPendientes && vendedores.length" class="bg-white rounded-xl border border-gray-200 p-4">
       <p class="font-bold text-gray-800 mb-2">Efectivo por vendedor</p>
       <div class="overflow-x-auto">
         <table class="w-full text-sm">
@@ -61,10 +61,11 @@
         </table>
       </div>
       <p class="text-xs text-gray-400 mt-2">Diferencia = cobrado (recibido − vuelto) − entregado confirmado.</p>
+      <p class="text-xs text-gray-500 mt-1">La diferencia baja cuando se entrega efectivo, no cuando se confirma un cobro.</p>
     </div>
 
     <!-- Entregas ya resueltas -->
-    <details v-if="resueltas.length" class="bg-white rounded-xl border border-gray-200 p-4">
+    <details v-if="!soloPendientes && resueltas.length" class="bg-white rounded-xl border border-gray-200 p-4">
       <summary class="font-bold text-gray-700 cursor-pointer">Entregas resueltas ({{ resueltas.length }})</summary>
       <ul class="mt-2 divide-y divide-gray-100 text-sm">
         <li v-for="e in resueltas" :key="e.id" class="py-2">
@@ -114,6 +115,11 @@ import { useAuthStore } from '@/store/index'
 import { formatQ } from '@/utils/moneda.js'
 import { claseEstado, etiquetaEstado, hayDiferencia, hora } from '@/utils/entregasEfectivo.js'
 
+const props = defineProps({
+  // Solo la lista de pendientes con Confirmar y Rechazar (Cobros pendientes),
+  // sin el efectivo por vendedor ni las resueltas.
+  soloPendientes: { type: Boolean, default: false },
+})
 const emit = defineEmits(['cambio'])
 const auth = useAuthStore()
 const miId = computed(() => auth.user?.user_id)
@@ -140,6 +146,11 @@ function mensaje(e, porDefecto) {
 
 async function cargar() {
   try {
+    if (props.soloPendientes) {
+      const { data } = await api.get('/api/caja/entregas-efectivo', { params: { estado: 'pendiente' } })
+      entregas.value = data.entregas
+      return
+    }
     const [lista, efectivo] = await Promise.all([
       api.get('/api/caja/entregas-efectivo'),
       api.get('/api/caja/efectivo-por-vendedor'),

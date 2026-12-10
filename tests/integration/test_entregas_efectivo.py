@@ -398,3 +398,27 @@ def test_entregas_no_cambian_el_cuadre(api, S, tienda):
     _resolver(api, tienda["resp"], eid)
     with S() as s:
         assert _calcular_efectivo_esperado(s, s.get(CajaDiaria, tienda["caja"])) == antes == 600
+
+
+# ─── Gerente de punto: sin Caja, con entregas en Cobros pendientes ───
+
+def test_gerente_punto_no_entra_a_caja_y_ve_las_entregas_pendientes(api, S, tienda):
+    gp = tienda["gerente_punto"]
+    # La API de Caja (pantalla /caja) sigue cerrada para gerente_punto.
+    assert api.get("/api/caja/actual", headers=_auth(gp)).status_code == 403
+    assert api.get("/api/gastos", headers=_auth(gp)).status_code == 403
+
+    _orden(S, tienda, tienda["vendedor"], 100, recibido=100, vuelto=0)
+    pendiente = _entregar(api, tienda["vendedor"], 60).json()["id"]
+    confirmada = _entregar(api, tienda["vendedor"], 40).json()["id"]
+    assert _resolver(api, tienda["resp"], confirmada).status_code == 200
+
+    # Lo que pide Cobros pendientes: solo las pendientes de su tienda.
+    r = api.get(URL, params={"estado": "pendiente"}, headers=_auth(gp))
+    assert r.status_code == 200, r.text
+    assert [e["id"] for e in r.json()["entregas"]] == [pendiente]
+    assert r.json()["entregas"][0]["vendedor_nombre"]
+
+    # Y las resuelve con la misma API.
+    assert _resolver(api, gp, pendiente, accion="rechazar", observacion="No cuadra").status_code == 200
+    assert api.get(URL, params={"estado": "pendiente"}, headers=_auth(gp)).json()["entregas"] == []

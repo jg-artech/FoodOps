@@ -2,13 +2,17 @@
   <div class="max-w-2xl mx-auto px-4 py-6">
     <div class="flex items-center justify-between mb-1">
       <h1 class="text-2xl font-bold text-gray-800">Cobros Pendientes</h1>
-      <RouterLink to="/caja" class="text-sm text-gray-500 hover:text-gray-700">← Caja</RouterLink>
+      <!-- gerente_punto no entra a /caja: el enlace lo mandaría a su inicio -->
+      <RouterLink v-if="puedeVerCaja" to="/caja" class="text-sm text-gray-500 hover:text-gray-700">← Caja</RouterLink>
     </div>
     <p class="text-sm text-gray-400 mb-3">
       Órdenes en efectivo entregadas por el vendedor, esperando que confirmes cuánto recibiste de verdad.
     </p>
     <EstadoAgente class="mb-3" />
     <AbrirCajon class="mb-4" />
+
+    <!-- Entregas de efectivo pendientes para quien no entra a Caja (gerente_punto) -->
+    <EntregasEfectivoCaja v-if="verEntregas" solo-pendientes class="mb-4" />
 
     <!-- Último cobro confirmado: el ticket de efectivo se imprime ahora (§7, §12) -->
     <div v-if="ultimaConfirmada" class="bg-green-50 border border-green-200 rounded-2xl p-4 mb-4">
@@ -133,6 +137,13 @@ import EstadoAgente from '@/components/EstadoAgente.vue'
 import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 import EstadoFactura from '@/components/EstadoFactura.vue'
 import { useImpresionTicket } from '@/utils/impresionTicket.js'
+import EntregasEfectivoCaja from '@/components/EntregasEfectivoCaja.vue'
+import { useAuthStore } from '@/store/index'
+import { ROLES_CAJA, tieneRol, verEntregasEnCobros } from '@/permisos.js'
+
+const auth = useAuthStore()
+const puedeVerCaja = computed(() => tieneRol(auth.user, ROLES_CAJA))
+const verEntregas = computed(() => verEntregasEnCobros(auth.user))
 
 const ordenes = ref([])
 const loading = ref(true)
