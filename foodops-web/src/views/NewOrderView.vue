@@ -282,12 +282,12 @@
           <span class="font-bold">{{ formatQ(ordenCreada.dinero_recibido) }}</span>
         </div>
         <div class="flex justify-between text-base font-black border-t border-green-200 pt-2">
-          <span class="text-green-700">Vuelto:</span>
+          <span class="text-green-700">Vuelto (lo prepara el cajero):</span>
           <span class="text-green-600 text-xl">{{ formatQ(ordenCreada.vuelto || 0) }}</span>
         </div>
       </div>
       <p v-if="ordenCreada?.metodo_pago === 'efectivo'" class="text-xs text-amber-600 mb-5 -mt-3">
-        💵 Entrega el efectivo al responsable - el cobro queda pendiente hasta que confirme cuánto recibió.
+        💵 Guarda el efectivo y entrégalo al cajero desde "Efectivo en mano" en el POS. El vuelto lo prepara el cajero al confirmar tu entrega.
       </p>
 
       <p v-else class="text-gray-500 mb-5">Total: <strong>{{ formatQ(totalPrecio) }}</strong></p>
@@ -348,7 +348,7 @@ import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 import { useImpresionTicket } from '@/utils/impresionTicket.js'
 import DatosFacturaCampos from '@/components/DatosFacturaCampos.vue'
 import CargoEntregaCampo from '@/components/CargoEntregaCampo.vue'
-import { ROLES_CONFIRMAR_COBRO, tieneRol } from '@/permisos.js'
+import { ROLES_CONFIRMAR_COBRO, ROLES_SIN_COBRO_EFECTIVO, tieneRol } from '@/permisos.js'
 import {
   TIPO_ENTREGA,
   autorizacionVigente,
@@ -545,11 +545,17 @@ function agruparElegibles(componentes) {
   return [...Object.values(porGrupo), ...gruposHeuristicos]
 }
 
-const metodos = [
+const TODOS_LOS_METODOS = [
   { value: 'efectivo',       label: 'Efectivo',       emoji: '💵' },
   { value: 'tarjeta',        label: 'Tarjeta',         emoji: '💳' },
   { value: 'transferencia',  label: 'Transferencia',   emoji: '📱' },
 ]
+// Admin y gerente general no cobran en efectivo (el backend responde 422).
+const metodos = computed(() =>
+  tieneRol(auth.user, ROLES_SIN_COBRO_EFECTIVO)
+    ? TODOS_LOS_METODOS.filter((m) => m.value !== 'efectivo')
+    : TODOS_LOS_METODOS
+)
 
 const canStep1 = computed(() => {
   if (!form.tipo) return false

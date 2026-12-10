@@ -40,14 +40,15 @@
 
       <div v-if="caja.es_de_hoy === false && caja.estado === 'abierta'"
         class="bg-yellow-50 border border-yellow-300 text-yellow-800 rounded-xl p-4 text-sm">
-        Esta caja es del {{ fechaCorta(caja.fecha) }} y sigue abierta. Haga el inventario de cierre y ciérrela antes de abrir la de hoy.
+        <p class="font-bold">Cierra la caja de ayer para abrir hoy</p>
+        <p class="mt-1">Esta caja es del {{ fechaCorta(caja.fecha) }} y sigue abierta. Haz el inventario de cierre y ciérrala antes de abrir la de hoy.</p>
       </div>
 
       <!-- Entregas de efectivo de los vendedores: las pendientes arriba -->
       <EntregasEfectivoCaja @cambio="cargar" />
       <div v-if="actual" class="grid grid-cols-2 gap-3">
         <div class="col-span-2 bg-white rounded-xl border border-gray-200 p-4 text-center">
-          <p class="text-xs text-gray-400 mb-1">Ventas en efectivo cobradas</p>
+          <p class="text-xs text-gray-400 mb-1">Efectivo de ventas en caja (entregas confirmadas − vuelto entregado)</p>
           <p class="text-xl font-bold text-green-600">{{ formatQ(actual.ventas_efectivo ?? 0) }}</p>
         </div>
         <div class="bg-white rounded-xl border border-gray-200 p-4 text-center">

@@ -1,5 +1,6 @@
-// Flujo de "Imprimir ticket" compartido por NewOrderView, OrdenList,
-// OrderCard y CobrosPendientesView (docs/DISENO_IMPRESION.md §7 y §8).
+// Flujo de "Imprimir ticket" compartido por NewOrderView, OrdenList y
+// OrderCard (docs/DISENO_IMPRESION.md §7 y §8). Desde la migración 019 el
+// ticket de una venta en efectivo sale desde que se crea la orden.
 //
 // La venta nunca depende de esto: el cobro ya quedó guardado antes de
 // imprimir, y cualquier fallo deja reimprimir después.
@@ -9,7 +10,6 @@
 // - 201: "Ticket enviado a impresora" y consulta silenciosa cada 3 s durante
 //   20 s; si el trabajo queda en error, "No se pudo imprimir" + Reintentar.
 // - 409 IMPRIMIR_INACTIVA: window.print() sin mensaje (tienda sin agente).
-// - 409 PENDIENTE_RECIBIR: sin window.print(); se espera la confirmación.
 // - 403: sin fallback.
 // - Cualquier otro error: se muestra y se ofrece window.print() manual.
 import { onBeforeUnmount, ref } from 'vue'
@@ -18,7 +18,6 @@ import { ROLES_IMPRESION_TICKET, tieneRol } from '@/permisos.js'
 import { imprimirTicket as imprimirEnNavegador } from '@/utils/ticket.js'
 import {
   COD_IMPRIMIR_INACTIVA,
-  COD_PENDIENTE_RECIBIR,
   imprimirTicket,
   listarTrabajos,
   normalizarError,
@@ -27,10 +26,6 @@ import {
 
 const INTERVALO_MS = 3000
 const DURACION_MS = 20000
-
-export const MSG_PENDIENTE_RECIBIR =
-  'El cobro aún no ha sido confirmado por el responsable. ' +
-  'Imprime el ticket desde Cobros pendientes después de confirmarlo.'
 
 export function useImpresionTicket() {
   const auth = useAuthStore()
@@ -97,8 +92,6 @@ export function useImpresionTicket() {
       const err = normalizarError(e)
       if (err.status === 409 && err.codigo === COD_IMPRIMIR_INACTIVA) {
         imprimirEnNavegador(orden)
-      } else if (err.status === 409 && err.codigo === COD_PENDIENTE_RECIBIR) {
-        errorMsg.value = MSG_PENDIENTE_RECIBIR
       } else if (err.status === 403) {
         errorMsg.value = 'No tienes permiso para imprimir este ticket'
       } else {

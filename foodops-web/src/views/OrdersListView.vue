@@ -51,9 +51,20 @@
             class="text-xs bg-green-500 hover:bg-green-600 text-white px-2 py-1 rounded font-medium disabled:opacity-40 disabled:cursor-not-allowed">
             {{ faltaResponsable(orden) ? TEXTO_ASIGNA_RESPONSABLE : ETIQUETAS_ESTADO.listo }}
           </button>
+          <!-- Vuelto del cliente (migración 019): primero el vuelto, luego la orden -->
+          <span v-if="orden.estado === 'listo' && estadoVuelto(orden)"
+            class="text-xs px-2 py-1 rounded font-medium" :class="estadoVuelto(orden).clase">
+            {{ estadoVuelto(orden).texto }} {{ formatQ(montoVuelto(orden)) }}
+          </span>
+          <button v-if="orden.estado === 'listo' && puedeMarcarVuelto && puedeEntregarVuelto(orden)"
+            @click="entregarVuelto(orden)" :disabled="vueltoId === orden.id"
+            class="text-xs bg-blue-600 hover:bg-blue-700 text-white px-2 py-1 rounded font-medium disabled:opacity-40">
+            Vuelto entregado
+          </button>
           <button v-if="orden.estado === 'listo' && puedeMarcarEntregado"
             @click="cambiarEstado(orden, 'entregado')"
-            :disabled="faltaResponsable(orden)"
+            :disabled="faltaResponsable(orden) || orden.vuelto_pendiente_entregar"
+            :title="orden.vuelto_pendiente_entregar ? 'Primero entrega el vuelto' : ''"
             class="text-xs bg-gray-500 hover:bg-gray-600 text-white px-2 py-1 rounded font-medium disabled:opacity-40 disabled:cursor-not-allowed">
             {{ faltaResponsable(orden) ? TEXTO_ASIGNA_RESPONSABLE : ETIQUETAS_ESTADO.entregado }}
           </button>
@@ -77,7 +88,9 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/store/index'
 import OrderCard from '@/components/OrderCard.vue'
 import api from '@/services/api'
-import { ROLES_CANCELAR_COCINA, ROLES_MARCAR_ENTREGADO, ROLES_MARCAR_LISTO, ROLES_VER_ORDENES_TODAS_FECHAS, faltaResponsable, tieneRol } from '@/permisos.js'
+import { ROLES_CANCELAR_COCINA, ROLES_MARCAR_ENTREGADO, ROLES_MARCAR_LISTO, ROLES_MARCAR_VUELTO_ENTREGADO, ROLES_VER_ORDENES_TODAS_FECHAS, faltaResponsable, tieneRol } from '@/permisos.js'
+import { estadoVuelto, montoVuelto, puedeEntregarVuelto } from '@/utils/entregasEfectivo.js'
+import { formatQ } from '@/utils/moneda.js'
 import { ETIQUETAS_ESTADO, TEXTO_ASIGNA_RESPONSABLE, mensajeErrorEstado } from '@/utils/ordenes.js'
 import CancelarOrdenModal from '@/components/CancelarOrdenModal.vue'
 
@@ -147,6 +160,21 @@ async function fetchOrdenes() {
     // Una respuesta lenta del periodo anterior no pisa la lista nueva.
     if (pedido === periodo.value) ordenes.value = data
   } catch {}
+}
+
+// Vuelto entregado al cliente (migración 019).
+const puedeMarcarVuelto = computed(() => tieneRol(auth.user, ROLES_MARCAR_VUELTO_ENTREGADO))
+const vueltoId = ref(null)
+async function entregarVuelto(orden) {
+  vueltoId.value = orden.id
+  try {
+    const { data } = await api.put(`/api/ordenes/${orden.id}/vuelto-entregado`)
+    Object.assign(orden, { vuelto_estado: data.vuelto_estado, vuelto_pendiente_entregar: false })
+  } catch (e) {
+    alert(mensajeErrorEstado(e))
+  } finally {
+    vueltoId.value = null
+  }
 }
 
 async function cambiarEstado(orden, nuevoEstado) {

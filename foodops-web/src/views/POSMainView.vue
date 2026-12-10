@@ -26,7 +26,8 @@
     </div>
 
     <!-- Efectivo que el vendedor tiene por entregar al cajero -->
-    <EfectivoEnMano v-if="auth.user?.punto_id" />
+    <!-- Admin y gerente general no cobran en efectivo (422) -->
+    <EfectivoEnMano v-if="auth.user?.punto_id && !tieneRol(auth.user, ROLES_SIN_COBRO_EFECTIVO)" />
 
     <!-- Botones principales -->
     <div class="space-y-4">
@@ -67,7 +68,7 @@ import { formatQ } from '@/utils/moneda.js'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/store/index'
 import api from '@/services/api'
-import { ROLES_SOLO_POS, tieneRol } from '@/permisos.js'
+import { ROLES_SIN_COBRO_EFECTIVO, ROLES_SOLO_POS, tieneRol } from '@/permisos.js'
 import EfectivoEnMano from '@/components/EfectivoEnMano.vue'
 
 const auth = useAuthStore()

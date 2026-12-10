@@ -90,6 +90,21 @@
       <p class="text-sm font-semibold leading-snug">{{ orden.notas_especiales }}</p>
     </div>
 
+    <!-- Vuelto del cliente (migración 019): lo prepara el cajero al confirmar
+         la entrega; quien entrega el paquete lo marca entregado. -->
+    <div v-if="vuelto" class="mx-3 mb-3 rounded-xl p-3 bg-white/90 text-gray-900 flex items-center gap-3">
+      <div class="flex-1 min-w-0">
+        <p class="text-xs font-bold uppercase tracking-wider opacity-60">Vuelto</p>
+        <p class="font-black text-2xl tabular-nums">{{ formatQ(montoVuelto(orden)) }}</p>
+        <span class="text-xs font-bold px-2 py-0.5 rounded-full" :class="vuelto.clase">{{ vuelto.texto }}</span>
+      </div>
+      <button v-if="puedeMarcarVuelto && puedeEntregarVuelto(orden)" @click="$emit('vuelto', orden)"
+        :disabled="marcandoVuelto"
+        class="bg-blue-600 hover:bg-blue-500 text-white font-bold px-3 py-3 rounded-xl text-sm disabled:opacity-50">
+        Vuelto entregado
+      </button>
+    </div>
+
     <!-- Acciones -->
     <div class="flex gap-2 p-3 pt-0">
       <!-- Sin responsable no se marca listo (el backend responde 409) -->
@@ -115,6 +130,7 @@ import { itemsSinCargo } from '@/utils/cargoEntrega.js'
 import { TEXTO_ASIGNA_RESPONSABLE, etiquetaEstado } from '@/utils/ordenes.js'
 import { faltaResponsable } from '@/permisos.js'
 import { formatQ } from '@/utils/moneda.js'
+import { estadoVuelto, montoVuelto, puedeEntregarVuelto } from '@/utils/entregasEfectivo.js'
 
 const props = defineProps({
   orden: { type: Object, required: true },
@@ -131,8 +147,13 @@ const props = defineProps({
   // permisos.js puedeElegirResponsable: el cocinero solo si no hay responsable.
   puedeElegirResponsable: { type: Boolean, default: false },
   asignando: { type: Boolean, default: false },
+  // ROLES_MARCAR_VUELTO_ENTREGADO: quien entrega el paquete.
+  puedeMarcarVuelto: { type: Boolean, default: false },
+  marcandoVuelto: { type: Boolean, default: false },
 })
-defineEmits(['cambiar', 'cancelar', 'asignar'])
+defineEmits(['cambiar', 'cancelar', 'asignar', 'vuelto'])
+
+const vuelto = computed(() => estadoVuelto(props.orden))
 
 // El cargo de entrega no es algo que cocina prepare: no se muestra.
 const itemsCocina = computed(() => itemsSinCargo(props.orden.items))

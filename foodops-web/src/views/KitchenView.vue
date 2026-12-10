@@ -46,6 +46,9 @@
           @cambiar="cambiarEstado"
           @cancelar="ordenACancelar = $event"
           @asignar="asignarResponsable"
+          :puede-marcar-vuelto="puedeMarcarVuelto"
+          :marcando-vuelto="vueltoId === orden.id"
+          @vuelto="entregarVuelto"
         />
       </div>
     </div>
@@ -58,7 +61,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/store/index'
-import { ROLES_CANCELAR_COCINA, ROLES_MARCAR_LISTO, puedeElegirResponsable, tieneRol } from '@/permisos.js'
+import { ROLES_CANCELAR_COCINA, ROLES_MARCAR_LISTO, ROLES_MARCAR_VUELTO_ENTREGADO, puedeElegirResponsable, tieneRol } from '@/permisos.js'
 import { mensajeErrorEstado, mensajeErrorResponsable } from '@/utils/ordenes.js'
 import CancelarOrdenModal from '@/components/CancelarOrdenModal.vue'
 import KitchenTicket from '@/components/KitchenTicket.vue'
@@ -172,6 +175,21 @@ async function asignarResponsable(orden, personalId) {
     alert(mensajeErrorResponsable(e))
   } finally {
     asignandoId.value = null
+  }
+}
+
+// Vuelto entregado al cliente (migración 019).
+const puedeMarcarVuelto = computed(() => tieneRol(auth.user, ROLES_MARCAR_VUELTO_ENTREGADO))
+const vueltoId = ref(null)
+async function entregarVuelto(orden) {
+  vueltoId.value = orden.id
+  try {
+    const { data } = await api.put(`/api/ordenes/${orden.id}/vuelto-entregado`)
+    Object.assign(orden, { vuelto_estado: data.vuelto_estado, vuelto_pendiente_entregar: false })
+  } catch (e) {
+    alert(mensajeErrorEstado(e))
+  } finally {
+    vueltoId.value = null
   }
 }
 

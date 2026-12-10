@@ -130,8 +130,10 @@ function onKeydown(e) {
 async function cargarCobrosPendientes() {
   if (!puedeConfirmarCobro.value) return
   try {
-    const { data } = await api.get('/api/ordenes/', { params: { estado_cobro: 'pendiente_recibir' } })
-    cobrosPendientes.value = data.length
+    // Cobro por lote (migración 019): se cuentan las entregas por confirmar,
+    // no las órdenes que el vendedor aún tiene en mano.
+    const { data } = await api.get('/api/caja/entregas-efectivo', { params: { estado: 'pendiente' } })
+    cobrosPendientes.value = data.entregas.length
   } catch {
     // Silencioso: es solo el contador del menú, no bloquea nada.
   }

@@ -6,10 +6,9 @@
 // agrega la tienda del selector de gerencia como siempre.
 import api from '@/services/api'
 
-// Códigos de los 409 de POST /ticket (detail.codigo). Se decide por código,
+// Código del 409 de POST /ticket (detail.codigo). Se decide por código,
 // nunca por el texto del mensaje.
 export const COD_IMPRIMIR_INACTIVA = 'IMPRIMIR_INACTIVA'
-export const COD_PENDIENTE_RECIBIR = 'PENDIENTE_RECIBIR'
 
 // error = "caducado" en un ABRIR_CAJON que venció (120 s) antes de abrirse.
 export const ERROR_CADUCADO = 'caducado'

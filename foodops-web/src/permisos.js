@@ -60,12 +60,13 @@ export const RUTAS_SOLO_POS = ['/pos', '/pos/nueva-orden', '/pos/ordenes']
 // router_caja.py / router_stock.py: _ROLES_TIENDA (caja, gastos, inventario).
 export const ROLES_CAJA = ['resp_tienda', 'gerente_general', 'admin']
 
-// Entregas de efectivo en Cobros pendientes: quien confirma entregas
-// (ROLES_CONFIRMAR_COBRO) pero no entra a /caja (ROLES_CAJA), o sea
-// gerente_punto. Los demás las resuelven en Caja.
-export function verEntregasEnCobros(usuario) {
-  return tieneRol(usuario, ROLES_CONFIRMAR_COBRO) && !tieneRol(usuario, ROLES_CAJA)
-}
+// Cobro en efectivo por lote (migración 019): admin y gerente general no
+// cobran en efectivo (core/permisos_ordenes.py: ROLES_SIN_COBRO_EFECTIVO).
+export const ROLES_SIN_COBRO_EFECTIVO = ['gerente_general', 'admin']
+
+// Marca el vuelto entregado al cliente: quien entrega el paquete
+// (ROLES_MARCAR_VUELTO_ENTREGADO = ROLES_MARCAR_ENTREGADO).
+export const ROLES_MARCAR_VUELTO_ENTREGADO = ROLES_MARCAR_ENTREGADO
 
 // router_abastecimiento.py: _ROLES_CENTRAL.
 export const ROLES_CENTRAL = ['gerente_central', 'gerente_general', 'admin']

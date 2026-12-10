@@ -1,4 +1,5 @@
-// Presentación de las entregas de efectivo (POS y Caja).
+// Presentación de las entregas de efectivo por lote y del vuelto por orden
+// (migración 019): POS, Caja, Cobros pendientes, Cocina y Órdenes.
 
 const ETIQUETAS = { pendiente: 'Por confirmar', confirmada: 'Confirmada', rechazada: 'Rechazada' }
 const CLASES = {
@@ -23,8 +24,51 @@ export function hora(iso) {
   return d.toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' })
 }
 
-// Diferencia por vendedor: neto cobrado − entregado confirmado. Cero (al
-// centavo) es "al día".
+// Diferencia por vendedor: recibido de clientes que aún no entra a la caja
+// (en mano + por confirmar). Cero (al centavo) es "al día".
 export function hayDiferencia(fila) {
   return Math.abs(Number(fila?.diferencia) || 0) >= 0.005
+}
+
+// Suma de recibido de las órdenes elegidas, al centavo: es el monto que se
+// declara en la entrega (el backend exige que coincida).
+export function sumaRecibido(ordenes) {
+  const centavos = (ordenes || []).reduce((acc, o) => acc + Math.round(Number(o.recibido || 0) * 100), 0)
+  return centavos / 100
+}
+
+export function sumaVuelto(ordenes) {
+  const centavos = (ordenes || []).reduce((acc, o) => acc + Math.round(Number(o.vuelto || 0) * 100), 0)
+  return centavos / 100
+}
+
+// Número de orden corto para listas: el sello de hora final (HHMMSS) basta
+// para distinguirlas dentro del día.
+export function numeroCorto(numero) {
+  const m = /-(\d{8})(\d{6})$/.exec(numero || '')
+  return m ? `#${m[2]}` : numero || ''
+}
+
+// Vuelto por orden: qué mostrar y si se puede marcar entregado.
+const VUELTO = {
+  preparado: { texto: 'Vuelto preparado', clase: 'bg-blue-100 text-blue-800' },
+  preparado_manual: { texto: 'Vuelto preparado', clase: 'bg-blue-100 text-blue-800' },
+  entregado: { texto: 'Vuelto entregado', clase: 'bg-green-100 text-green-800' },
+}
+
+export function estadoVuelto(orden) {
+  if (!orden?.vuelto_pendiente_entregar && orden?.vuelto_estado !== 'entregado') return null
+  if (orden.vuelto_estado && VUELTO[orden.vuelto_estado]) return VUELTO[orden.vuelto_estado]
+  // Sin preparar: pendiente de recibir o el ticket aún no sale.
+  return { texto: 'Vuelto por preparar', clase: 'bg-amber-100 text-amber-800' }
+}
+
+export function puedeEntregarVuelto(orden) {
+  return orden?.vuelto_estado === 'preparado' || orden?.vuelto_estado === 'preparado_manual'
+}
+
+// Monto del vuelto de la orden: el fijado al confirmar la entrega, o el que
+// calculó el vendedor mientras la orden está pendiente de recibir.
+export function montoVuelto(orden) {
+  return Number(orden?.vuelto_monto ?? orden?.vuelto ?? 0)
 }

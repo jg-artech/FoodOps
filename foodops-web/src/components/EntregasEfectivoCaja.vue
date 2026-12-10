@@ -1,6 +1,7 @@
 <template>
-  <!-- Entregas de efectivo de los vendedores (migración 018): las pendientes
-       arriba para confirmarlas en el momento, y la diferencia por vendedor. -->
+  <!-- Entregas de efectivo por lote (migración 019): las pendientes arriba
+       para confirmarlas en el momento; luego los vueltos del cajero y el
+       efectivo por vendedor. -->
   <div class="space-y-4">
     <div class="bg-white rounded-xl border-2 p-4"
       :class="pendientes.length ? 'border-amber-400' : 'border-gray-200'">
@@ -13,29 +14,93 @@
       </div>
       <p v-if="!pendientes.length" class="text-sm text-gray-400">No hay entregas por confirmar.</p>
       <ul v-else class="divide-y divide-gray-100">
-        <li v-for="e in pendientes" :key="e.id" class="py-2 flex items-center gap-2">
-          <div class="flex-1 min-w-0">
-            <p class="font-semibold text-gray-800 truncate">{{ e.vendedor_nombre || `Usuario ${e.vendedor_id}` }}</p>
-            <p class="text-xs text-gray-500">{{ hora(e.created_at) }}</p>
+        <li v-for="e in pendientes" :key="e.id" class="py-3">
+          <div class="flex items-center gap-2">
+            <div class="flex-1 min-w-0">
+              <p class="font-semibold text-gray-800 truncate">{{ e.vendedor_nombre || `Usuario ${e.vendedor_id}` }}</p>
+              <p class="text-xs text-gray-500">{{ hora(e.created_at) }} · {{ e.ordenes.length }} orden(es)</p>
+            </div>
+            <p class="font-black text-lg text-gray-800">{{ formatQ(e.monto_declarado) }}</p>
           </div>
-          <p class="font-black text-lg text-gray-800">{{ formatQ(e.monto) }}</p>
-          <template v-if="e.vendedor_id !== miId">
+          <!-- Órdenes del lote: el cajero cuenta contra esta lista -->
+          <ul class="mt-2 bg-gray-50 rounded-lg px-3 py-1 text-xs">
+            <li v-for="o in e.ordenes" :key="o.id" class="flex justify-between gap-2 py-1 tabular-nums">
+              <span class="truncate text-gray-600">{{ numeroCorto(o.numero_orden) }} · {{ o.cliente_nombre || 'Sin nombre' }}</span>
+              <span class="shrink-0 text-gray-700">
+                recibió {{ formatQ(o.recibido) }}<template v-if="o.vuelto > 0"> · vuelto {{ formatQ(o.vuelto) }}</template>
+              </span>
+            </li>
+          </ul>
+          <div v-if="e.vendedor_id !== miId" class="flex gap-2 mt-2">
             <button @click="confirmar(e)" :disabled="ocupado === e.id"
-              class="bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
+              class="flex-1 bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
               Confirmar
             </button>
             <button @click="abrirRechazo(e)" :disabled="ocupado === e.id"
-              class="bg-red-100 hover:bg-red-200 text-red-700 text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
+              class="flex-1 bg-red-100 hover:bg-red-200 text-red-700 text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
               Rechazar
             </button>
-          </template>
-          <span v-else class="text-xs text-gray-400 max-w-[7rem] text-right">Tuya: la confirma otra persona</span>
+          </div>
+          <p v-else class="text-xs text-gray-400 mt-2 text-right">Tuya: la confirma otra persona</p>
         </li>
       </ul>
       <p v-if="error" class="text-xs text-red-600 mt-2">{{ error }}</p>
     </div>
 
-    <!-- Diferencia por vendedor -->
+    <!-- Vueltos pendientes de preparar -->
+    <div v-if="!soloPendientes && vueltos.pendientes.length" class="bg-white rounded-xl border-2 border-amber-300 p-4">
+      <p class="font-bold text-gray-800 mb-1">🪙 Vueltos pendientes de preparar</p>
+      <p class="text-xs text-gray-500 mb-2">
+        <template v-if="vueltos.impresora_activa">Se marcan preparados cuando sale el ticket de vuelto.</template>
+        <template v-else>Esta tienda no tiene impresora: marca cada vuelto cuando lo tengas listo.</template>
+      </p>
+      <ul class="divide-y divide-gray-100">
+        <li v-for="v in vueltos.pendientes" :key="v.id" class="py-2 flex items-center gap-2">
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-semibold text-gray-800 truncate">{{ numeroCorto(v.numero_orden) }} · {{ v.cliente_nombre || 'Sin nombre' }}</p>
+            <p class="text-xs text-gray-500">
+              {{ v.vendedor_nombre }}
+              <template v-if="v.ticket"> · ticket: {{ estadoTicket(v.ticket) }}</template>
+            </p>
+          </div>
+          <p class="font-black text-gray-800 tabular-nums">{{ formatQ(v.vuelto_monto) }}</p>
+          <button v-if="vueltos.impresora_activa" @click="accionVuelto(v, 'reintentar')"
+            :disabled="ocupado === `v${v.id}` || ticketEnCola(v)"
+            class="bg-gray-800 hover:bg-gray-900 text-white text-xs font-bold px-3 py-2 rounded-lg disabled:opacity-40">
+            Reintentar
+          </button>
+          <button v-else @click="accionVuelto(v, 'preparado-manual')" :disabled="ocupado === `v${v.id}`"
+            class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3 py-2 rounded-lg disabled:opacity-40">
+            Vuelto preparado
+          </button>
+        </li>
+      </ul>
+    </div>
+
+    <!-- Vueltos preparados que el cliente aún no recibe -->
+    <div v-if="!soloPendientes && vueltos.preparados.length" class="bg-white rounded-xl border border-gray-200 p-4">
+      <p class="font-bold text-gray-800 mb-1">Vueltos preparados</p>
+      <p class="text-xs text-gray-500 mb-2">Se marcan entregados en Cocina u Órdenes al entregar el paquete.</p>
+      <ul class="divide-y divide-gray-100">
+        <li v-for="v in vueltos.preparados" :key="v.id" class="py-2 flex items-center gap-2">
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-semibold text-gray-800 truncate">{{ numeroCorto(v.numero_orden) }} · {{ v.cliente_nombre || 'Sin nombre' }}</p>
+            <p class="text-xs text-gray-500">
+              {{ v.vuelto_estado === 'preparado_manual' ? 'Marcado a mano' : 'Ticket impreso' }} a las {{ hora(v.vuelto_preparado_at) }}
+            </p>
+          </div>
+          <p class="font-black text-gray-800 tabular-nums">{{ formatQ(v.vuelto_monto) }}</p>
+          <button v-if="v.vuelto_estado === 'preparado' && vueltos.impresora_activa"
+            @click="accionVuelto(v, 'reimprimir')" :disabled="ocupado === `v${v.id}` || ticketEnCola(v)"
+            class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold px-3 py-2 rounded-lg disabled:opacity-40">
+            Reimprimir ticket de vuelto
+          </button>
+        </li>
+      </ul>
+    </div>
+    <p v-if="!soloPendientes && errorVuelto" class="text-xs text-red-600">{{ errorVuelto }}</p>
+
+    <!-- Efectivo por vendedor -->
     <div v-if="!soloPendientes && vendedores.length" class="bg-white rounded-xl border border-gray-200 p-4">
       <p class="font-bold text-gray-800 mb-2">Efectivo por vendedor</p>
       <div class="overflow-x-auto">
@@ -43,25 +108,25 @@
           <thead>
             <tr class="text-xs text-gray-400 text-right">
               <th class="text-left font-medium pb-1">Vendedor</th>
-              <th class="font-medium pb-1">Cobrado</th>
-              <th class="font-medium pb-1">Entregado</th>
+              <th class="font-medium pb-1">En mano</th>
               <th class="font-medium pb-1">Por confirmar</th>
+              <th class="font-medium pb-1">Entregado</th>
               <th class="font-medium pb-1">Diferencia</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="v in vendedores" :key="v.vendedor_id" class="border-t border-gray-100 text-right tabular-nums">
               <td class="text-left py-1.5 text-gray-700">{{ v.vendedor_nombre || `Usuario ${v.vendedor_id}` }}</td>
-              <td>{{ formatQ(v.neto_cobrado) }}</td>
-              <td>{{ formatQ(v.entregado_confirmado) }}</td>
+              <td>{{ formatQ(v.en_mano) }}</td>
               <td :class="v.pendiente_confirmar > 0 ? 'text-amber-600 font-semibold' : ''">{{ formatQ(v.pendiente_confirmar) }}</td>
+              <td>{{ formatQ(v.entregado_confirmado) }}</td>
               <td class="font-bold" :class="hayDiferencia(v) ? 'text-red-600' : 'text-green-600'">{{ formatQ(v.diferencia) }}</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="text-xs text-gray-400 mt-2">Diferencia = cobrado (recibido − vuelto) − entregado confirmado.</p>
-      <p class="text-xs text-gray-500 mt-1">La diferencia baja cuando se entrega efectivo, no cuando se confirma un cobro.</p>
+      <p class="text-xs text-gray-400 mt-2">Diferencia = efectivo recibido de clientes que aún no entra a la caja (en mano + por confirmar).</p>
+      <p class="text-xs text-gray-500 mt-1">La diferencia baja cuando confirmas una entrega.</p>
     </div>
 
     <!-- Entregas ya resueltas -->
@@ -70,8 +135,8 @@
       <ul class="mt-2 divide-y divide-gray-100 text-sm">
         <li v-for="e in resueltas" :key="e.id" class="py-2">
           <div class="flex items-center gap-2">
-            <span class="flex-1 text-gray-700 truncate">{{ e.vendedor_nombre }} · {{ hora(e.created_at) }}</span>
-            <span class="font-semibold">{{ formatQ(e.monto) }}</span>
+            <span class="flex-1 text-gray-700 truncate">{{ e.vendedor_nombre }} · {{ hora(e.created_at) }} · {{ e.ordenes.length }} orden(es)</span>
+            <span class="font-semibold">{{ formatQ(e.monto_declarado) }}</span>
             <span class="text-xs px-2 py-0.5 rounded-full font-bold" :class="claseEstado(e.estado)">{{ etiquetaEstado(e.estado) }}</span>
           </div>
           <p class="text-xs text-gray-500">
@@ -88,8 +153,8 @@
       <div class="bg-white rounded-2xl p-6 w-full max-w-sm">
         <h3 class="font-bold text-lg text-gray-800 mb-1">Rechazar entrega</h3>
         <p class="text-sm text-gray-500 mb-4">
-          {{ rechazo.vendedor_nombre }} declaró {{ formatQ(rechazo.monto) }}. El monto declarado no se cambia;
-          el vendedor registra una entrega nueva con el monto correcto.
+          {{ rechazo.vendedor_nombre }} declaró {{ formatQ(rechazo.monto_declarado) }} en {{ rechazo.ordenes.length }} orden(es).
+          El rechazo no cambia las órdenes: vuelven al vendedor para una entrega nueva.
         </p>
         <label class="block text-xs text-gray-500 mb-1" for="obs-rechazo">Observación (obligatoria)</label>
         <textarea id="obs-rechazo" v-model="observacion" maxlength="200" rows="2"
@@ -113,11 +178,13 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import api from '@/services/api'
 import { useAuthStore } from '@/store/index'
 import { formatQ } from '@/utils/moneda.js'
-import { claseEstado, etiquetaEstado, hayDiferencia, hora } from '@/utils/entregasEfectivo.js'
+import {
+  claseEstado, etiquetaEstado, hayDiferencia, hora, numeroCorto, sumaVuelto,
+} from '@/utils/entregasEfectivo.js'
 
 const props = defineProps({
   // Solo la lista de pendientes con Confirmar y Rechazar (Cobros pendientes),
-  // sin el efectivo por vendedor ni las resueltas.
+  // sin vueltos, efectivo por vendedor ni resueltas.
   soloPendientes: { type: Boolean, default: false },
 })
 const emit = defineEmits(['cambio'])
@@ -126,16 +193,27 @@ const miId = computed(() => auth.user?.user_id)
 
 const entregas = ref([])
 const vendedores = ref([])
+const vueltos = ref({ impresora_activa: false, pendientes: [], preparados: [] })
 const pendientes = computed(() => entregas.value.filter((e) => e.estado === 'pendiente'))
 const resueltas = computed(() => entregas.value.filter((e) => e.estado !== 'pendiente'))
 const ocupado = ref(null)
 const error = ref('')
+const errorVuelto = ref('')
 
 const rechazo = ref(null)
 const observacion = ref('')
 const montoContado = ref(null)
 const errorRechazo = ref('')
 let timer = null
+
+const ESTADO_TICKET = { pendiente: 'en cola', imprimiendo: 'imprimiendo', ok: 'impreso', error: 'falló' }
+function estadoTicket(t) {
+  const texto = ESTADO_TICKET[t.estado] || t.estado
+  return t.estado === 'error' && t.error ? `${texto} (${t.error})` : texto
+}
+function ticketEnCola(v) {
+  return v.ticket?.estado === 'pendiente' || v.ticket?.estado === 'imprimiendo'
+}
 
 function mensaje(e, porDefecto) {
   const d = e.response?.data?.detail
@@ -151,19 +229,25 @@ async function cargar() {
       entregas.value = data.entregas
       return
     }
-    const [lista, efectivo] = await Promise.all([
+    const [lista, efectivo, vs] = await Promise.all([
       api.get('/api/caja/entregas-efectivo'),
       api.get('/api/caja/efectivo-por-vendedor'),
+      api.get('/api/caja/vueltos'),
     ])
     entregas.value = lista.data.entregas
     vendedores.value = efectivo.data.vendedores
+    vueltos.value = vs.data
   } catch (e) {
     error.value = mensaje(e, 'No se pudieron cargar las entregas de efectivo')
   }
 }
 
 async function confirmar(e) {
-  if (!window.confirm(`¿Recibiste ${formatQ(e.monto)} de ${e.vendedor_nombre || 'este vendedor'}?`)) return
+  const vuelto = sumaVuelto(e.ordenes)
+  const texto = `¿Recibiste ${formatQ(e.monto_declarado)} de ${e.vendedor_nombre || 'este vendedor'} `
+    + `(${e.ordenes.length} orden(es))?`
+    + (vuelto > 0 ? `\n\nDespués prepara ${formatQ(vuelto)} de vuelto.` : '')
+  if (!window.confirm(texto)) return
   ocupado.value = e.id
   error.value = ''
   try {
@@ -202,6 +286,26 @@ async function rechazar() {
     emit('cambio')
   } catch (err) {
     errorRechazo.value = mensaje(err, 'No se pudo rechazar la entrega')
+  } finally {
+    ocupado.value = null
+  }
+}
+
+// reintentar | reimprimir | preparado-manual
+async function accionVuelto(v, accion) {
+  ocupado.value = `v${v.id}`
+  errorVuelto.value = ''
+  try {
+    if (accion === 'preparado-manual') {
+      await api.put(`/api/caja/vueltos/${v.id}/preparado-manual`)
+    } else {
+      await api.post(`/api/caja/vueltos/${v.id}/${accion}`)
+    }
+    await cargar()
+    emit('cambio')
+  } catch (err) {
+    errorVuelto.value = mensaje(err, 'No se pudo completar la acción del vuelto')
+    await cargar()
   } finally {
     ocupado.value = null
   }
