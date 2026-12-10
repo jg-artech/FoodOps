@@ -3,9 +3,10 @@
 import enum
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
-from pydantic import field_validator, BaseModel, Field
+from pydantic import field_validator, model_validator, BaseModel, Field
+from pydantic_core import PydanticCustomError
 
 # Reusable annotated types (same limits as domain/schemas.py)
 Monto = Annotated[Decimal, Field(ge=Decimal("0"), max_digits=10, decimal_places=2)]
@@ -320,3 +321,42 @@ class ReporteCierreResponse(BaseModel):
 class ReporteConsumoResponse(BaseModel):
     fecha: date
     items: List[ConsumoItemResponse]
+
+
+# ---------------------------------------------------------------------------
+# Entregas de efectivo del vendedor al cajero (migración 018)
+# ---------------------------------------------------------------------------
+
+
+class EntregaEfectivoCreate(BaseModel):
+    """El vendedor declara cuánto entrega. Vendedor, tienda y caja salen de
+    la sesión, no del cuerpo."""
+    model_config = {"extra": "forbid"}
+    monto: MontoPositivo
+
+
+class EntregaEfectivoResolver(BaseModel):
+    """Confirmar o rechazar una entrega pendiente. El monto declarado no se
+    edita: monto_contado (solo en el rechazo) es informativo."""
+    model_config = {"extra": "forbid"}
+    accion: Literal["confirmar", "rechazar"]
+    observacion: Optional[MotivoStr] = None
+    monto_contado: Optional[Monto] = None
+
+    @field_validator("observacion")
+    @classmethod
+    def _limpiar_observacion(cls, v):
+        if v is None:
+            return None
+        v = v.strip()
+        return v or None
+
+    @model_validator(mode="after")
+    def _reglas_por_accion(self):
+        if self.accion == "rechazar" and not self.observacion:
+            raise PydanticCustomError("rechazo_sin_observacion", "Para rechazar una entrega escribe una observación")
+        if self.accion == "confirmar" and self.monto_contado is not None:
+            raise PydanticCustomError(
+                "monto_contado_en_confirmacion", "monto_contado solo se registra al rechazar una entrega"
+            )
+        return self

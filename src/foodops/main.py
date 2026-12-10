@@ -12,6 +12,7 @@ from foodops.api.router_abastecimiento import router as abastecimiento_router
 from foodops.api.router_auth import router as auth_router
 from foodops.api.router_caja import router as caja_router
 from foodops.api.router_config import router as config_router
+from foodops.api.router_entregas_efectivo import router as entregas_efectivo_router
 from foodops.api.router_gerencia import router as gerencia_router
 from foodops.api.router_impresion import router as impresion_router
 from foodops.api.router_impresion import router_puntos as impresion_puntos_router
@@ -43,6 +44,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(ordenes_router)
 app.include_router(caja_router)
+app.include_router(entregas_efectivo_router)
 app.include_router(stock_router)
 app.include_router(gerencia_router)
 app.include_router(config_router)

@@ -23,8 +23,10 @@ from foodops.db.models import Orden, OrdenEstado, PuntoVenta, TransaccionVenta
 # el valor en vez de duplicar el literal "cobrada" en dos archivos.
 from foodops.api.router_ordenes import ESTADO_COBRO_COBRADA, ESTADO_COBRO_PENDIENTE
 from foodops.db.models_caja import (
+    ENTREGA_PENDIENTE,
     CajaDiaria,
     Desperdicio,
+    EntregaEfectivo,
     FondoRepartidor,
     Gasto,
     InventarioDetalle,
@@ -458,6 +460,23 @@ def cerrar_caja(
                 detail=(
                     f"No se puede cerrar la caja: hay {pendientes} orden(es) "
                     "en efectivo sin confirmar el cobro"
+                ),
+            )
+
+        # Tampoco con entregas de efectivo sin confirmar ni rechazar
+        # (migración 018): el cajero las resuelve antes de cerrar.
+        entregas_pendientes = session.execute(
+            select(func.count(EntregaEfectivo.id)).where(
+                EntregaEfectivo.caja_id == caja.id,
+                EntregaEfectivo.estado == ENTREGA_PENDIENTE,
+            )
+        ).scalar_one()
+        if entregas_pendientes:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"No se puede cerrar la caja: hay {entregas_pendientes} entrega(s) "
+                    "de efectivo sin confirmar"
                 ),
             )
 
