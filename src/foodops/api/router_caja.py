@@ -528,6 +528,26 @@ def cerrar_caja(
                 ),
             )
 
+        # Ni con vueltos sin preparar de entregas confirmadas (019): el ticket
+        # de vuelto falló o sigue en cola, o falta marcarlo a mano. Si se
+        # cerrara, el vuelto que se entregue después quedaría fuera del cuadre.
+        vueltos_sin_preparar = session.execute(
+            select(func.count(Orden.id)).where(
+                Orden.punto_id == punto_id,
+                Orden.vuelto_monto.is_not(None),
+                Orden.vuelto_estado.is_(None),
+                Orden.estado != OrdenEstado.CANCELADO,
+            )
+        ).scalar_one()
+        if vueltos_sin_preparar:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"No se puede cerrar la caja: hay {vueltos_sin_preparar} vuelto(s) "
+                    "pendiente(s) de preparar"
+                ),
+            )
+
         # Ni con vueltos preparados que el cliente aún no recibe (019).
         vueltos_sin_entregar = session.execute(
             select(func.count(Orden.id)).where(

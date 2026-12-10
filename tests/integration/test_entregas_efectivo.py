@@ -29,7 +29,7 @@ from foodops.db.models import (
     Usuario,
     UserRol,
 )
-from foodops.db.models_caja import CajaDiaria, EntregaEfectivo, EntregaOrden
+from foodops.db.models_caja import CajaDiaria, EntregaEfectivo, EntregaOrden, InventarioDiario
 from foodops.utils import timeutils
 
 HOY = date(2026, 4, 15)
@@ -671,3 +671,107 @@ def test_abrir_hoy_con_la_de_ayer_abierta_da_409_con_aviso(api, S, empresa):
     r = api.post("/api/caja/abrir", json={"fondo_inicial": 100}, headers=_auth(t["resp"]))
     assert r.status_code == 409
     assert r.json()["detail"].startswith("Cierra la caja de ayer para abrir hoy")
+
+
+# ---------------------------------------------------------------------------
+# Cierre: cada bloqueo por separado, y el ciclo con la caja de ayer abierta
+# ---------------------------------------------------------------------------
+
+
+def _inventario_cierre(S, t, caja_id, fecha=HOY):
+    """El cierre exige el inventario de cierre completado: se inserta directo."""
+    s = S()
+    s.add(InventarioDiario(caja_id=caja_id, punto_id=t["punto"], fecha=fecha, momento="cierre",
+                           registrado_por=t["resp"]["user_id"], completado=True))
+    s.commit()
+    s.close()
+
+
+def _cerrar(api, t, contado):
+    return api.post("/api/caja/cerrar", json={"efectivo_contado": contado}, headers=_auth(t["resp"]))
+
+
+def test_cierre_bloqueado_con_orden_pendiente_recibir(api, S, tienda):
+    """Efectivo que el vendedor aún no entrega: no se cierra hasta entregarlo."""
+    _inventario_cierre(S, tienda, tienda["caja"])
+    oid = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0)
+    r = _cerrar(api, tienda, 550)
+    assert r.status_code == 400 and "sin confirmar el cobro" in r.json()["detail"]
+    _cobrar(api, tienda, [oid], 50)
+    r = _cerrar(api, tienda, 550)
+    assert r.status_code == 200, r.text
+    assert float(r.json()["descuadre"]) == 0
+
+
+def test_cierre_bloqueado_con_vuelto_pendiente_de_preparar(api, S, tienda):
+    """Entrega confirmada en tienda sin impresora: el vuelto queda sin
+    preparar hasta marcarlo a mano, y eso bloquea el cierre."""
+    _inventario_cierre(S, tienda, tienda["caja"])
+    a = _orden(S, tienda, tienda["vendedor"], 95, recibido=100, vuelto=5)
+    _cobrar(api, tienda, [a], 100)
+    r = _cerrar(api, tienda, 595)
+    assert r.status_code == 409 and "1 vuelto(s) pendiente(s) de preparar" in r.json()["detail"]
+    assert api.put(f"{URL_VUELTOS}/{a}/preparado-manual", headers=_auth(tienda["resp"])).status_code == 200
+    r = _cerrar(api, tienda, 595)
+    assert r.status_code == 409 and "preparado(s) sin entregar" in r.json()["detail"]
+    assert api.put(f"/api/ordenes/{a}/vuelto-entregado", headers=_auth(tienda["cocinero"])).status_code == 200
+    r = _cerrar(api, tienda, 595)
+    assert r.status_code == 200, r.text
+    assert float(r.json()["descuadre"]) == 0
+
+
+def test_cierre_bloqueado_con_ticket_de_vuelto_en_error(api, S, tienda_imp):
+    """Con impresora: si el ticket de vuelto falla, el vuelto sigue sin
+    preparar y la caja no cierra; al reintentar con éxito, sí."""
+    t = tienda_imp
+    _inventario_cierre(S, t, t["caja"])
+    a = _orden(S, t, t["vendedor"], 60, recibido=100, vuelto=40)
+    _cobrar(api, t, [a], 100)
+    trabajos = api.get("/api/impresion/agente/pendientes", headers=_agente(t["token"])).json()
+    ticket = next(x for x in trabajos if x["tipo"] == "ticket_vuelto")
+    _resultado(api, t, ticket["id"], "error", "sin papel")
+    r = _cerrar(api, t, 600)
+    assert r.status_code == 409 and "pendiente(s) de preparar" in r.json()["detail"]
+    assert api.post(f"{URL_VUELTOS}/{a}/reintentar", headers=_auth(t["resp"])).status_code == 200
+    trabajos = api.get("/api/impresion/agente/pendientes", headers=_agente(t["token"])).json()
+    _resultado(api, t, next(x for x in trabajos if x["tipo"] == "ticket_vuelto")["id"], "ok")
+    assert api.put(f"/api/ordenes/{a}/vuelto-entregado", headers=_auth(t["cocinero"])).status_code == 200
+    r = _cerrar(api, t, 560)
+    assert r.status_code == 200, r.text
+    assert float(r.json()["descuadre"]) == 0
+
+
+def test_ciclo_con_la_caja_de_ayer_abierta(api, S, empresa):
+    """Regla 14 ajustada: con la caja de ayer abierta no se abre la de hoy,
+    pero el vendedor sí entrega contra ella (órdenes de ayer), se cierra
+    cuadrada y luego se abre la de hoy."""
+    ayer = HOY - timedelta(days=1)
+    t = _crear_tienda(S, empresa, caja=False)
+    s = S()
+    c = CajaDiaria(punto_id=t["punto"], fecha=ayer, fondo_inicial=500, estado="abierta",
+                   abierta_por=t["resp"]["user_id"])
+    s.add(c)
+    s.commit()
+    caja_ayer = c.id
+    s.close()
+    oid = _orden(S, t, t["vendedor"], 80, recibido=80, vuelto=0, venta_at=VENTA_AYER)
+
+    r = api.post("/api/caja/abrir", json={"fondo_inicial": 300}, headers=_auth(t["resp"]))
+    assert r.status_code == 409
+    assert r.json()["detail"].startswith("Cierra la caja de ayer para abrir hoy")
+
+    r = _entregar(api, t["vendedor"], [oid], 80)
+    assert r.status_code == 200, r.text
+    assert _leer(S, EntregaEfectivo, r.json()["id"]).caja_id == caja_ayer
+    assert _resolver(api, t["resp"], r.json()["id"]).status_code == 200
+
+    _inventario_cierre(S, t, caja_ayer, ayer)
+    r = _cerrar(api, t, 580)
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == caja_ayer
+    assert float(r.json()["efectivo_esperado"]) == 580
+    assert float(r.json()["descuadre"]) == 0
+
+    r = api.post("/api/caja/abrir", json={"fondo_inicial": 300}, headers=_auth(t["resp"]))
+    assert r.status_code == 200, r.text
+    assert r.json()["fecha"] == HOY.isoformat()
