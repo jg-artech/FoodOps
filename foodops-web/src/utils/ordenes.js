@@ -74,3 +74,6 @@ export function mensajeErrorResponsable(e) {
 
 // Texto del botón de listo/entregado cuando falta el responsable de cocina.
 export const TEXTO_ASIGNA_RESPONSABLE = 'Asigna responsable'
+
+// Texto del botón de listo cuando la orden aún no está cobrada.
+export const TEXTO_ESPERANDO_COBRO = 'Esperando confirmación de efectivo'

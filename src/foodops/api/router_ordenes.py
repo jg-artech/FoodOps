@@ -540,6 +540,11 @@ _ROLES_POR_ESTADO_DESTINO = {
 # directa sería una salida a la regla). Las órdenes anteriores a la migración
 # 016 (exige_responsable_cocina = false) se cierran sin él.
 _ESTADOS_QUE_EXIGEN_RESPONSABLE = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
+# Sin cobro confirmado la orden no se libera: no pasa a listo ni a entregado
+# en ningún método de pago (decisión del 2026-12-10). Preparando y asignar
+# responsable siguen permitidos: cocina prepara mientras el vendedor entrega
+# el efectivo; la orden pasa a cobrada al confirmarse su entrega por lote.
+_ESTADOS_QUE_EXIGEN_COBRO = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
 # Con la orden en estos estados ya no se cambia el responsable.
 _ESTADOS_SIN_CAMBIO_DE_RESPONSABLE = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO, OrdenEstado.CANCELADO)
 
@@ -641,6 +646,8 @@ def actualizar_estado_orden(
     - preparando/listo/pendiente: ROLES_MARCAR_LISTO; entregado:
       ROLES_MARCAR_ENTREGADO (el repartidor solo entrega).
     - Una orden cancelada no se reactiva: 409.
+    - listo/entregado sin cobro confirmado (estado_cobro distinto de
+      cobrada): 409, en cualquier método de pago.
     """
     nuevo_estado = data.get("estado")
     try:
@@ -672,6 +679,14 @@ def actualizar_estado_orden(
         exigir_acceso_a_punto(current_user, orden.punto_id)
         if orden.estado == OrdenEstado.CANCELADO:
             raise HTTPException(status_code=409, detail="La orden está cancelada y no se puede reactivar")
+        if nuevo_estado_enum in _ESTADOS_QUE_EXIGEN_COBRO and orden.estado_cobro != ESTADO_COBRO_COBRADA:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"La orden no está cobrada: no se puede marcar como {nuevo_estado_enum.value} "
+                    "hasta que se confirme la entrega de efectivo"
+                ),
+            )
         if (
             nuevo_estado_enum in _ESTADOS_QUE_EXIGEN_RESPONSABLE
             and orden.exige_responsable_cocina

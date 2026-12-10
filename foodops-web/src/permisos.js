@@ -116,3 +116,10 @@ export function puedeElegirResponsable(usuario, orden) {
 export function faltaResponsable(orden) {
   return orden?.exige_responsable_cocina === true && orden?.responsable_cocina == null
 }
+
+// ¿Falta el cobro para marcar listo o entregado? Sin estado_cobro = cobrada
+// la orden no se libera, en ningún método de pago (el backend responde 409).
+// En efectivo pasa a cobrada al confirmarse la entrega del vendedor.
+export function faltaCobro(orden) {
+  return orden?.estado_cobro !== 'cobrada'
+}

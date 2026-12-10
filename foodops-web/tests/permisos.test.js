@@ -42,7 +42,7 @@ test('sin sesión no hay botón', () => {
 })
 
 // ─── Responsable de cocina ───
-import { puedeElegirResponsable, faltaResponsable } from '../src/permisos.js'
+import { puedeElegirResponsable, faltaResponsable, faltaCobro } from '../src/permisos.js'
 
 const cocinero = { user_id: 30, rol: 'cocinero', punto_id: 8 }
 const sinResponsable = { id: 5, estado: 'pendiente', responsable_cocina: null, exige_responsable_cocina: true }
@@ -72,4 +72,10 @@ test('falta responsable solo en órdenes que lo exigen', () => {
   assert.equal(faltaResponsable(sinResponsable), true)
   assert.equal(faltaResponsable(conResponsable), false)
   assert.equal(faltaResponsable({ ...sinResponsable, exige_responsable_cocina: false }), false)
+})
+
+test('sin cobro confirmado la orden no se marca lista, en cualquier método de pago', () => {
+  assert.equal(faltaCobro({ ...conResponsable, metodo_pago: 'efectivo', estado_cobro: 'pendiente_recibir' }), true)
+  assert.equal(faltaCobro({ ...conResponsable, metodo_pago: 'tarjeta', estado_cobro: 'pendiente_recibir' }), true)
+  assert.equal(faltaCobro({ ...conResponsable, metodo_pago: 'efectivo', estado_cobro: 'cobrada' }), false)
 })

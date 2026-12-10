@@ -107,10 +107,11 @@
 
     <!-- Acciones -->
     <div class="flex gap-2 p-3 pt-0">
-      <!-- Sin responsable no se marca listo (el backend responde 409) -->
-      <button v-if="puedeMarcarListo" @click="$emit('cambiar', orden, 'listo')" :disabled="faltaResponsable(orden)"
-        class="flex-1 bg-green-400 hover:bg-green-300 text-green-900 font-black py-3 rounded-xl text-lg transition disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-green-400">
-        {{ faltaResponsable(orden) ? TEXTO_ASIGNA_RESPONSABLE : '✓ LISTO' }}
+      <!-- Sin responsable o sin cobro no se marca listo (el backend responde 409) -->
+      <button v-if="puedeMarcarListo" @click="$emit('cambiar', orden, 'listo')" :disabled="!listoHabilitado"
+        :class="esperandoCobro ? 'text-base leading-tight' : 'text-lg'"
+        class="flex-1 bg-green-400 hover:bg-green-300 text-green-900 font-black py-3 rounded-xl transition disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-green-400">
+        {{ textoListo }}
       </button>
       <!-- Solo roles que cancelan desde cocina, y nunca en una orden cobrada
            (el backend igual responde 403 / 409). -->
@@ -127,8 +128,8 @@
 import { computed } from 'vue'
 import { getMenu, contenidoDeItem } from '@/data/menu.js'
 import { itemsSinCargo } from '@/utils/cargoEntrega.js'
-import { TEXTO_ASIGNA_RESPONSABLE, etiquetaEstado } from '@/utils/ordenes.js'
-import { faltaResponsable } from '@/permisos.js'
+import { TEXTO_ASIGNA_RESPONSABLE, TEXTO_ESPERANDO_COBRO, etiquetaEstado } from '@/utils/ordenes.js'
+import { faltaCobro, faltaResponsable } from '@/permisos.js'
 import { formatQ } from '@/utils/moneda.js'
 import { estadoVuelto, montoVuelto, puedeEntregarVuelto } from '@/utils/entregasEfectivo.js'
 
@@ -154,6 +155,16 @@ const props = defineProps({
 defineEmits(['cambiar', 'cancelar', 'asignar', 'vuelto'])
 
 const vuelto = computed(() => estadoVuelto(props.orden))
+
+// Botón LISTO: primero el responsable (sin él la orden ni empezó), luego el
+// cobro: en preparando sin cobro se avisa que se espera la entrega de efectivo.
+const esperandoCobro = computed(() => !faltaResponsable(props.orden) && faltaCobro(props.orden))
+const listoHabilitado = computed(() => !faltaResponsable(props.orden) && !faltaCobro(props.orden))
+const textoListo = computed(() => {
+  if (faltaResponsable(props.orden)) return TEXTO_ASIGNA_RESPONSABLE
+  if (esperandoCobro.value) return TEXTO_ESPERANDO_COBRO
+  return '✓ LISTO'
+})
 
 // El cargo de entrega no es algo que cocina prepare: no se muestra.
 const itemsCocina = computed(() => itemsSinCargo(props.orden.items))

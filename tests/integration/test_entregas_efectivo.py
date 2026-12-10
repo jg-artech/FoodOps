@@ -579,14 +579,14 @@ def test_con_impresora_no_se_marca_preparado_a_mano(api, S, tienda_imp):
 
 def test_orden_con_vuelto_no_pasa_a_entregada_sin_vuelto_entregado(api, S, tienda):
     a, _ = _caso_q200(S, tienda)
-    # Pendiente de recibir: aún no hay vuelto preparado.
+    # Pendiente de recibir: la orden no se libera sin cobro (aún no hay vuelto preparado).
     r = api.put(f"/api/ordenes/{a}/status", json={"estado": "entregado"}, headers=_auth(tienda["cocinero"]))
-    assert r.status_code == 409 and "Vuelto entregado" in r.json()["detail"]
+    assert r.status_code == 409 and "no está cobrada" in r.json()["detail"]
     assert api.put(f"/api/ordenes/{a}/vuelto-entregado", headers=_auth(tienda["cocinero"])).status_code == 409
 
     _cobrar(api, tienda, [a], 100)
-    assert api.put(f"/api/ordenes/{a}/status", json={"estado": "entregado"},
-                   headers=_auth(tienda["cocinero"])).status_code == 409
+    r = api.put(f"/api/ordenes/{a}/status", json={"estado": "entregado"}, headers=_auth(tienda["cocinero"]))
+    assert r.status_code == 409 and "Vuelto entregado" in r.json()["detail"]
     assert api.put(f"{URL_VUELTOS}/{a}/preparado-manual", headers=_auth(tienda["resp"])).status_code == 200
 
     # El vendedor no marca el vuelto entregado; quien entrega el paquete sí.
@@ -606,9 +606,49 @@ def test_orden_con_vuelto_no_pasa_a_entregada_sin_vuelto_entregado(api, S, tiend
 def test_orden_sin_vuelto_o_cobrada_antes_de_la_019_no_exige_vuelto(api, S, tienda):
     exacta = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0)
     vieja = _orden(S, tienda, tienda["vendedor"], 95, recibido=100, vuelto=5, cobro="cobrada")
+    _cobrar(api, tienda, [exacta], 50)  # sin cobro no se libera (ver más abajo)
     for oid in (exacta, vieja):
         r = api.put(f"/api/ordenes/{oid}/status", json={"estado": "entregado"}, headers=_auth(tienda["cocinero"]))
         assert r.status_code == 200, r.text
+
+
+# ─── Sin cobro confirmado la orden no se libera (decisión del 2026-12-10) ───
+
+def _status(api, quien, orden_id, estado):
+    return api.put(f"/api/ordenes/{orden_id}/status", json={"estado": estado}, headers=_auth(quien))
+
+
+@pytest.mark.parametrize("metodo", [MetodoPago.EFECTIVO, MetodoPago.TARJETA])
+def test_listo_sin_cobro_da_409(api, S, tienda, metodo):
+    oid = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0,
+                 estado=OrdenEstado.PREPARANDO, metodo=metodo)
+    r = _status(api, tienda["cocinero"], oid, "listo")
+    assert r.status_code == 409 and "no está cobrada" in r.json()["detail"]
+    assert _leer(S, Orden, oid).estado == OrdenEstado.PREPARANDO
+
+
+def test_preparando_sin_cobro_da_200(api, S, tienda):
+    oid = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0)
+    r = _status(api, tienda["cocinero"], oid, "preparando")
+    assert r.status_code == 200, r.text
+    o = _leer(S, Orden, oid)
+    assert o.estado == OrdenEstado.PREPARANDO and o.estado_cobro == "pendiente_recibir"
+
+
+def test_listo_con_cobro_confirmado_da_200(api, S, tienda):
+    oid = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0, estado=OrdenEstado.PREPARANDO)
+    assert _status(api, tienda["cocinero"], oid, "listo").status_code == 409
+    _cobrar(api, tienda, [oid], 50)
+    r = _status(api, tienda["cocinero"], oid, "listo")
+    assert r.status_code == 200, r.text
+    assert _leer(S, Orden, oid).estado == OrdenEstado.LISTO
+
+
+def test_entregado_sin_cobro_da_409(api, S, tienda):
+    oid = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0, estado=OrdenEstado.PREPARANDO)
+    r = _status(api, tienda["cocinero"], oid, "entregado")
+    assert r.status_code == 409 and "no está cobrada" in r.json()["detail"]
+    assert _leer(S, Orden, oid).estado == OrdenEstado.PREPARANDO
 
 
 # ─── Cuadre y cierre ───
