@@ -15,7 +15,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - El vendedor registra el cobro en efectivo como orden en estado PENDIENTE_RECIBIR.
 - El efectivo se confirma por lote, no por orden (migración 019): el vendedor entrega sus órdenes en efectivo al cajero y, al confirmar la entrega, esas órdenes pasan a COBRADA. POST /api/ordenes/{id}/confirmar-cobro responde 409 para toda orden en efectivo. Ver "Entregas de efectivo por lote".
 - No existe efectivo sin orden: POST /api/ordenes/transacciones/ responde 400 si metodo_pago es efectivo y no hay orden_id.
-- El cierre de caja se bloquea si hay entregas de efectivo pendientes (409), órdenes PENDIENTE_RECIBIR (400) o vueltos preparados sin entregar al cliente (409).
+- El cierre de caja se bloquea, en este orden, por: entregas de efectivo pendientes (409), órdenes PENDIENTE_RECIBIR (400), vueltos pendientes de preparar (409), vueltos preparados sin entregar al cliente (409) e inventario de cierre sin completar (400).
 - No se abre caja mientras la tienda tenga abierta una de un día anterior (409, "Cierra la caja de ayer para abrir hoy"): hay una sola caja abierta por tienda. La caja pendiente se sigue operando y se cierra aunque ya sea otro día. Gastos, inventario y fondos se guardan en esa misma caja, que es la que muestra Caja (2026-12-02).
 - Un vendedor no abre el cajón ni cancela ninguna orden.
 - Órdenes (POS) muestra las de hoy, con fecha y hora. Responsable, gerente de punto, gerente general y admin pueden ver todas las fechas (GET /api/ordenes/?periodo=todas; 403 para el resto). Sin periodo, el listado no filtra por fecha, porque Cocina, Cobros y el cierre de caja necesitan ver órdenes abiertas de días anteriores (2026-12-02).
@@ -39,7 +39,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Cuadre de la caja = fondo inicial + recibido de entregas confirmadas − vuelto entregado (más el término heredado de órdenes cobradas fuera de toda entrega), y se mantienen gastos y fondos. Efectivo en mano y cuadre son por caja; la fecha solo cuenta para el reporte de ventas.
 - Admin y gerente general no cobran en efectivo (422, tengan o no tienda) y no aparecen en "Efectivo por vendedor".
 - Pantallas: el vendedor entrega desde "Efectivo en mano" en el POS. Caja muestra entregas pendientes, vueltos por preparar, vueltos preparados y efectivo por vendedor. Cobros pendientes muestra solo entregas (gerente_punto no entra a /caja).
-- Pendiente de decisión: bloquear entregas del vendedor mientras siga abierta la caja de ayer. Junto con el bloqueo de cierre por PENDIENTE_RECIBIR, esa regla impediría cerrar la caja de ayer. No está implementada.
+- Caja de ayer: no se abre la caja de hoy con la de ayer abierta (409). Las entregas sí se pueden registrar contra la caja abierta de cualquier fecha, aunque sus órdenes sean de un día anterior.
 
 ## Cocina: personal y responsable por orden (migración 016)
 - El personal de cocina es un catálogo por tienda (tabla personal_cocina), sin vínculo con los usuarios del sistema. No se borra: se desactiva.
