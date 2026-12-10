@@ -17,6 +17,8 @@ import uuid
 from datetime import date, datetime, timedelta
 
 import pytest
+
+from tests.integration import lote_efectivo as lote
 from jose import jwt
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -610,41 +612,36 @@ def test_cuadre_cuenta_el_total_del_servidor_aunque_el_cliente_mande_otro(api, t
     from foodops.api.router_caja import _calcular_efectivo_esperado
     from foodops.db.models_caja import CajaDiaria
 
+    lote.abrir_caja(api, tienda["resp"])
     r = _crear(api, tienda["vendedor"], _orden(25, metodo="efectivo"))
     assert r.status_code == 200, r.text
     orden_id = r.json()["id"]
     r = api.post("/api/ordenes/transacciones/", json=_transaccion(orden_id, "efectivo", precio_cliente=1),
                  headers=_auth(tienda["vendedor"]))
     assert r.status_code == 200, r.text
-    r = api.post(f"/api/ordenes/{orden_id}/confirmar-cobro",
-                 json={"monto_recibido": 116, "vuelto_entregado": 0}, headers=_auth(tienda["resp"]))
-    assert r.status_code == 200, r.text
+    lote.cobrar_por_lote(api, tienda["vendedor"], tienda["resp"], [orden_id])
 
     s = S()
-    caja = CajaDiaria(punto_id=tienda["id"], fecha=date.today(), fondo_inicial=0,
-                      estado="abierta", abierta_por=tienda["resp"]["user_id"])
-    s.add(caja)
-    s.commit()
+    caja = s.query(CajaDiaria).filter_by(punto_id=tienda["id"], estado="abierta").one()
     assert _calcular_efectivo_esperado(s, caja) == 116
     s.close()
 
 
-def test_confirmar_cobro_audita_el_concepto_con_el_cargo(api, tienda, S):
+def _concepto_en_la_entrega(api, tienda, S, orden_id):
+    lote.abrir_caja(api, tienda["resp"])
+    entrega = lote.cobrar_por_lote(api, tienda["vendedor"], tienda["resp"], [orden_id])
+    log = _auditoria(S, "CONFIRMAR_ENTREGA_EFECTIVO", entidad_id=str(entrega["id"]))[0]
+    return log.detalle["ordenes"][0]["concepto"]
+
+
+def test_confirmar_entrega_audita_el_concepto_con_el_cargo(api, tienda, S):
     orden_id = _crear(api, tienda["vendedor"], _orden(25, metodo="efectivo")).json()["id"]
-    r = api.post(f"/api/ordenes/{orden_id}/confirmar-cobro",
-                 json={"monto_recibido": 116, "vuelto_entregado": 0}, headers=_auth(tienda["resp"]))
-    assert r.status_code == 200, r.text
-    log = _auditoria(S, "CONFIRMAR_COBRO_EFECTIVO", entidad_id=str(orden_id))[0]
-    assert log.detalle["concepto"] == {"productos": 91.0, "cargo_entrega": 25.0}
+    assert _concepto_en_la_entrega(api, tienda, S, orden_id) == {"productos": 91.0, "cargo_entrega": 25.0}
 
 
-def test_confirmar_cobro_sin_cargo_audita_cargo_cero(api, tienda, S):
+def test_confirmar_entrega_sin_cargo_audita_cargo_cero(api, tienda, S):
     orden_id = _crear(api, tienda["vendedor"], _orden(metodo="efectivo")).json()["id"]
-    r = api.post(f"/api/ordenes/{orden_id}/confirmar-cobro",
-                 json={"monto_recibido": 91, "vuelto_entregado": 0}, headers=_auth(tienda["resp"]))
-    assert r.status_code == 200, r.text
-    log = _auditoria(S, "CONFIRMAR_COBRO_EFECTIVO", entidad_id=str(orden_id))[0]
-    assert log.detalle["concepto"] == {"productos": 91.0, "cargo_entrega": 0.0}
+    assert _concepto_en_la_entrega(api, tienda, S, orden_id) == {"productos": 91.0, "cargo_entrega": 0.0}
 
 
 def test_cierre_de_caja_bloqueado_con_domicilio_con_cargo_sin_liquidar(api, tienda):
@@ -658,9 +655,9 @@ def test_cierre_de_caja_bloqueado_con_domicilio_con_cargo_sin_liquidar(api, tien
     assert r.status_code == 400
     assert "sin confirmar el cobro" in r.json()["detail"]
 
-    # Liquidada la orden, ese motivo de bloqueo desaparece.
-    api.post(f"/api/ordenes/{orden_id}/confirmar-cobro",
-             json={"monto_recibido": 116, "vuelto_entregado": 0}, headers=_auth(resp))
+    # Liquidada la orden (entregada en lote y confirmada), ese motivo de
+    # bloqueo desaparece.
+    lote.cobrar_por_lote(api, tienda["vendedor"], resp, [orden_id])
     r = api.post("/api/caja/cerrar", json={"efectivo_contado": 116}, headers=_auth(resp))
     assert "sin confirmar el cobro" not in str(r.json().get("detail", ""))
 

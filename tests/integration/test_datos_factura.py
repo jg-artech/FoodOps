@@ -586,16 +586,24 @@ def test_listado_incluye_datos_factura_o_null_y_respeta_la_tienda(api, ctx, S):
     assert con_datos not in ids_b and sin_datos not in ids_b
 
 
-def test_confirmar_cobro_devuelve_datos_factura(api, ctx, S):
+def test_cobro_por_lote_conserva_los_datos_factura(api, ctx, S):
+    """Al confirmar la entrega por lote (migración 019), la orden cobrada
+    sigue mostrando sus datos de factura en el listado."""
+    from tests.integration import lote_efectivo as lote
+
     orden_id = _orden(S, ctx["a"], estado_cobro="pendiente_recibir")
+    s = S()
+    s.get(Orden, orden_id).tomada_por = ctx["tomador"]["user_id"]
+    s.commit()
+    s.close()
     assert _put(api, ctx["tomador"], orden_id).status_code == 200
-    r = api.post(
-        f"/api/ordenes/{orden_id}/confirmar-cobro",
-        json={"monto_recibido": 100, "vuelto_entregado": 0},
-        headers=_auth(ctx["resp"]),
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["datos_factura"]["requiere_factura"] is True
+
+    lote.abrir_caja(api, ctx["resp"])
+    lote.cobrar_por_lote(api, ctx["tomador"], ctx["resp"], [orden_id])
+
+    por_id = {o["id"]: o for o in api.get("/api/ordenes/", headers=_auth(ctx["resp"])).json()}
+    assert por_id[orden_id]["estado_cobro"] == "cobrada"
+    assert por_id[orden_id]["datos_factura"]["requiere_factura"] is True
 
 
 def test_payload_del_ticket_no_lleva_datos_fiscales(ctx, S, api):

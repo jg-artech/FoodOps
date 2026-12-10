@@ -202,42 +202,29 @@ def test_put_status_cancelado_da_409_y_no_cambia_la_orden(api, datos, engine, qu
 # ---------------------------------------------------------------------------
 
 
-def test_responsable_confirma_cobro_y_pasa_a_cobrada(api, datos, engine):
+@pytest.mark.parametrize(
+    "estado_cobro, estado",
+    [
+        ("pendiente_recibir", OrdenEstado.PENDIENTE),
+        ("cobrada", OrdenEstado.ENTREGADO),
+        ("pendiente_recibir", OrdenEstado.CANCELADO),
+    ],
+)
+def test_confirmar_cobro_por_orden_da_409_en_efectivo(api, datos, engine, estado_cobro, estado):
+    """Migración 019: el efectivo se confirma por lote, al confirmar la
+    entrega del vendedor. La ruta por orden queda solo para avisarlo."""
     orden_id = _insertar_orden(
-        engine, datos["tienda"], estado_cobro="pendiente_recibir", total=85, dinero_recibido=100, vuelto=15
+        engine, datos["tienda"], estado_cobro=estado_cobro, estado=estado, total=85, dinero_recibido=100, vuelto=15
     )
     r = api.post(
         f"/api/ordenes/{orden_id}/confirmar-cobro",
         json={"monto_recibido": 100, "vuelto_entregado": 15},
         headers=_auth(datos["responsable"]),
     )
-    assert r.status_code == 200
-    body = r.json()
-    assert body["estado_cobro"] == "cobrada"
-    assert body["monto_recibido"] == 100
-    assert body["vuelto_entregado"] == 15
-    assert body["confirmado_por"] == datos["responsable"]["user_id"]
-    assert body["confirmado_at"] is not None
-
-
-def test_responsable_confirma_con_montos_distintos_al_esperado(api, datos, engine):
-    """dinero_recibido/vuelto (estimado del vendedor) y monto_recibido/
-    vuelto_entregado (confirmado por el responsable) son independientes -
-    el billete real que llegó puede no ser el que se estimó al crear la
-    orden."""
-    orden_id = _insertar_orden(
-        engine, datos["tienda"], estado_cobro="pendiente_recibir", total=85, dinero_recibido=100, vuelto=15
-    )
-    r = api.post(
-        f"/api/ordenes/{orden_id}/confirmar-cobro",
-        json={"monto_recibido": 200, "vuelto_entregado": 115},  # llegó un billete distinto
-        headers=_auth(datos["responsable"]),
-    )
-    assert r.status_code == 200
-    body = r.json()
-    assert body["monto_recibido"] == 200
-    assert body["vuelto_entregado"] == 115
-    assert body["vuelto"] == 15  # el campo estimado del vendedor no se tocó
+    assert r.status_code == 409
+    assert "entrega" in r.json()["detail"]
+    with engine.connect() as conn:
+        assert conn.execute(select(Orden.estado_cobro).where(Orden.id == orden_id)).scalar_one() == estado_cobro
 
 
 def test_tomador_orden_no_puede_confirmar_cobro(api, datos, engine):
@@ -248,34 +235,6 @@ def test_tomador_orden_no_puede_confirmar_cobro(api, datos, engine):
         headers=_auth(datos["vendedor"]),
     )
     assert r.status_code == 403
-
-
-def test_no_se_puede_confirmar_cobro_dos_veces(api, datos, engine):
-    orden_id = _insertar_orden(engine, datos["tienda"], estado_cobro="pendiente_recibir")
-    r1 = api.post(
-        f"/api/ordenes/{orden_id}/confirmar-cobro",
-        json={"monto_recibido": 100, "vuelto_entregado": 0},
-        headers=_auth(datos["responsable"]),
-    )
-    assert r1.status_code == 200
-    r2 = api.post(
-        f"/api/ordenes/{orden_id}/confirmar-cobro",
-        json={"monto_recibido": 100, "vuelto_entregado": 0},
-        headers=_auth(datos["responsable"]),
-    )
-    assert r2.status_code == 400
-
-
-def test_no_se_puede_confirmar_cobro_de_orden_cancelada(api, datos, engine):
-    orden_id = _insertar_orden(
-        engine, datos["tienda"], estado_cobro="pendiente_recibir", estado=OrdenEstado.CANCELADO
-    )
-    r = api.post(
-        f"/api/ordenes/{orden_id}/confirmar-cobro",
-        json={"monto_recibido": 100, "vuelto_entregado": 0},
-        headers=_auth(datos["responsable"]),
-    )
-    assert r.status_code == 400
 
 
 # ---------------------------------------------------------------------------
@@ -542,52 +501,32 @@ def test_transaccion_huerfana_historica_no_suma_al_cuadre(engine, tienda_hotfix)
 
 
 def test_cobro_normal_sigue_sumando_en_el_cuadre(api, tienda_hotfix, engine):
-    """No-regresión: el camino feliz (orden -> confirmar-cobro) no se vio
-    afectado por quitar la rama orden_id IS NULL."""
+    """No-regresión: el camino feliz (orden -> entrega por lote confirmada)
+    suma al cuadre de la caja de la entrega."""
+    from tests.integration import lote_efectivo as lote
     from foodops.api.router_caja import _calcular_efectivo_esperado
-    from foodops.db.models import TransaccionVenta
     from foodops.db.models_caja import CajaDiaria
-
-    orden_id = _insertar_orden(
-        engine, tienda_hotfix["tienda"], estado_cobro="pendiente_recibir", total=120
-    )
-    r = api.post(
-        f"/api/ordenes/{orden_id}/confirmar-cobro",
-        json={"monto_recibido": 120, "vuelto_entregado": 0},
-        headers=_auth(tienda_hotfix["responsable"]),
-    )
-    assert r.status_code == 200
-    assert r.json()["estado_cobro"] == "cobrada"
 
     Session = sessionmaker(bind=engine)
     s = Session()
-    s.add(TransaccionVenta(
-        punto_id=tienda_hotfix["tienda"],
-        orden_id=orden_id,
-        metodo_pago="efectivo",
-        precio_venta=120,
-    ))
-    # Reutiliza la caja de este módulo/tienda/fecha si ya existe (la crea
-    # test_transaccion_huerfana_historica_no_suma_al_cuadre) - uq_cajas_
-    # punto_fecha no deja más de una por tienda y día.
     caja = s.execute(
-        select(CajaDiaria).where(
-            CajaDiaria.punto_id == tienda_hotfix["tienda"],
-            CajaDiaria.fecha == date.today(),
-        )
+        select(CajaDiaria).where(CajaDiaria.punto_id == tienda_hotfix["tienda"], CajaDiaria.estado == "abierta")
     ).scalars().first()
+    s.close()
     if caja is None:
-        caja = CajaDiaria(
-            punto_id=tienda_hotfix["tienda"],
-            fecha=date.today(),
-            fondo_inicial=0,
-            estado="abierta",
-            abierta_por=tienda_hotfix["responsable"]["user_id"],
-        )
-        s.add(caja)
-    s.commit()
+        lote.abrir_caja(api, tienda_hotfix["responsable"])
 
-    esperado = _calcular_efectivo_esperado(s, caja)
-    assert esperado == 120
+    orden_id = _insertar_orden(
+        engine, tienda_hotfix["tienda"], estado_cobro="pendiente_recibir", total=120,
+        tomada_por=tienda_hotfix["vendedor"]["user_id"],
+    )
+    lote.cobrar_por_lote(api, tienda_hotfix["vendedor"], tienda_hotfix["responsable"], [orden_id])
 
+    s = Session()
+    orden = s.get(Orden, orden_id)
+    assert orden.estado_cobro == "cobrada"
+    caja = s.execute(
+        select(CajaDiaria).where(CajaDiaria.punto_id == tienda_hotfix["tienda"], CajaDiaria.estado == "abierta")
+    ).scalars().one()
+    assert _calcular_efectivo_esperado(s, caja) == 120
     s.close()

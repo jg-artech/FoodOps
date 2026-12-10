@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from foodops.core.auth import create_access_token, hash_password
+from tests.integration import lote_efectivo as lote
 from foodops.db.models import (
     AuditLog,
     Empresa,
@@ -108,6 +109,8 @@ def ctx(engine):
     for clave in ("agente", "agente2", "sin_cajon", "sin_impresora"):
         out[f"resp_{clave}"] = usuario("resp_tienda", tiendas[clave])
     out["tomador_agente"] = usuario("tomador_orden", tiendas["agente"])
+    out["tomador_sin_cajon"] = usuario("tomador_orden", tiendas["sin_cajon"])
+    out["tomador_sin_impresora"] = usuario("tomador_orden", tiendas["sin_impresora"])
     out["admin"] = out["roles"]["admin"]
     s.commit()
     s.close()
@@ -123,7 +126,8 @@ def S(engine):
 
 
 def _insertar_orden(engine, punto_id, *, metodo_pago=MetodoPago.EFECTIVO,
-                    estado_cobro="pendiente_recibir", total=100.0) -> int:
+                    estado_cobro="pendiente_recibir", total=100.0, tomada_por=None,
+                    dinero_recibido=None, vuelto=0) -> int:
     Session = sessionmaker(bind=engine)
     s = Session()
     o = Orden(
@@ -131,10 +135,11 @@ def _insertar_orden(engine, punto_id, *, metodo_pago=MetodoPago.EFECTIVO,
         numero_orden=f"TEST-{uuid.uuid4().hex[:12]}",
         metodo_pago=metodo_pago,
         total=total,
-        dinero_recibido=total,
-        vuelto=0,
+        dinero_recibido=total if dinero_recibido is None else dinero_recibido,
+        vuelto=vuelto,
         estado=OrdenEstado.PENDIENTE,
         estado_cobro=estado_cobro,
+        tomada_por=tomada_por,
     )
     s.add(o)
     s.flush()
@@ -172,12 +177,25 @@ def _regenerar_token(api, ctx, tienda: str) -> str:
     return r.json()["token"]
 
 
-def _confirmar(api, usuario, orden_id):
-    return api.post(
-        f"/api/ordenes/{orden_id}/confirmar-cobro",
-        json={"monto_recibido": 100, "vuelto_entregado": 0},
-        headers=_auth(usuario),
-    )
+def _orden_de_vendedor(engine, ctx, clave, **kw) -> int:
+    """Orden en efectivo pendiente de recibir, tomada por el vendedor de la
+    tienda `clave` (agente, sin_cajon o sin_impresora)."""
+    return _insertar_orden(engine, ctx["tiendas"][clave], tomada_por=ctx[f"tomador_{clave}"]["user_id"], **kw)
+
+
+def _cobrar(api, ctx, clave, orden_ids) -> dict:
+    """Cobra por lote (migración 019): el vendedor entrega y el responsable
+    confirma. Abre la caja de la tienda si hace falta."""
+    lote.abrir_caja(api, ctx[f"resp_{clave}"])
+    return lote.cobrar_por_lote(api, ctx[f"tomador_{clave}"], ctx[f"resp_{clave}"], orden_ids)
+
+
+def _cajones_de_entrega(S, entrega_id):
+    return S.execute(
+        select(TrabajoImpresion).where(
+            TrabajoImpresion.entrega_id == entrega_id, TrabajoImpresion.tipo == "abrir_cajon"
+        )
+    ).scalars().all()
 
 
 def _cajones_de_orden(S, orden_id):
@@ -414,59 +432,62 @@ def test_heartbeat_estado_agente(api, ctx, S, token_agente):
 
 
 # ---------------------------------------------------------------------------
-# Disparador en confirmar-cobro
+# Disparador al confirmar una entrega por lote (migración 019)
 # ---------------------------------------------------------------------------
 
 
-def test_confirmar_cobro_crea_un_abrir_cajon(api, ctx, engine, S):
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])
-    r = _confirmar(api, ctx["resp_agente"], orden_id)
-    assert r.status_code == 200
-    cajones = _cajones_de_orden(S, orden_id)
-    assert len(cajones) == 1
+def test_confirmar_entrega_crea_un_abrir_cajon(api, ctx, engine, S):
+    ordenes = [_orden_de_vendedor(engine, ctx, "agente") for _ in range(2)]
+    entrega = _cobrar(api, ctx, "agente", ordenes)
+    cajones = _cajones_de_entrega(S, entrega["id"])
+    assert len(cajones) == 1  # uno por entrega, no uno por orden
     c = cajones[0]
-    assert c.estado == "pendiente" and c.motivo == "cobro_efectivo"
+    assert c.estado == "pendiente" and c.motivo == "entrega_efectivo" and c.orden_id is None
     assert c.solicitado_por == ctx["resp_agente"]["user_id"]
+    assert all(_cajones_de_orden(S, o) == [] for o in ordenes)
     assert S.execute(select(AuditLog).where(
         AuditLog.accion == "ABRIR_CAJON_AUTOMATICO", AuditLog.entidad_id == str(c.id))
     ).scalar_one()
 
 
-def test_confirmar_cobro_dos_veces_400_y_un_solo_abrir_cajon(api, ctx, engine, S):
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])
-    assert _confirmar(api, ctx["resp_agente"], orden_id).status_code == 200
-    r2 = _confirmar(api, ctx["resp_agente"], orden_id)
-    assert r2.status_code == 400
-    assert r2.json()["detail"] == "Esta orden ya fue cobrada"
-    assert len(_cajones_de_orden(S, orden_id)) == 1
+def test_entrega_resuelta_dos_veces_409_y_un_solo_abrir_cajon(api, ctx, engine, S):
+    entrega = _cobrar(api, ctx, "agente", [_orden_de_vendedor(engine, ctx, "agente")])
+    r2 = lote.resolver(api, ctx["resp_agente"], entrega["id"])
+    assert r2.status_code == 409
+    assert len(_cajones_de_entrega(S, entrega["id"])) == 1
 
 
-def test_confirmar_cobro_con_cajon_inactivo_no_crea_abrir_cajon(api, ctx, engine, S):
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["sin_cajon"])
-    r = _confirmar(api, ctx["resp_sin_cajon"], orden_id)
-    assert r.status_code == 200
-    assert r.json()["estado_cobro"] == "cobrada"
-    assert _cajones_de_orden(S, orden_id) == []
+def test_confirmar_entrega_con_cajon_inactivo_no_crea_abrir_cajon(api, ctx, engine, S):
+    orden_id = _orden_de_vendedor(engine, ctx, "sin_cajon")
+    entrega = _cobrar(api, ctx, "sin_cajon", [orden_id])
+    assert entrega["ordenes"][0]["estado_cobro"] == "cobrada"
+    assert _cajones_de_entrega(S, entrega["id"]) == []
 
 
-def test_confirmar_cobro_no_depende_de_la_impresion(api, ctx, engine, S, monkeypatch):
-    """§8: si encolar el ABRIR_CAJON revienta, el cobro se confirma igual."""
+def test_confirmar_entrega_no_depende_de_la_impresion(api, ctx, engine, S, monkeypatch):
+    """§8: si encolar el ABRIR_CAJON o el ticket de vuelto revienta, la
+    entrega se confirma igual y el vuelto queda pendiente de preparar."""
+    import foodops.api.router_entregas_efectivo as entregas
     import foodops.domain.impresion as impresion
 
     def explota(*a, **k):
         raise RuntimeError("fallo simulado al encolar")
 
     monkeypatch.setattr(impresion, "registrar_auditoria", explota)
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])
-    r = _confirmar(api, ctx["resp_agente"], orden_id)
-    assert r.status_code == 200, r.text
-    assert r.json()["estado_cobro"] == "cobrada"
+    monkeypatch.setattr(entregas, "encolar_ticket_vuelto", explota)
+    orden_id = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
+    entrega = _cobrar(api, ctx, "agente", [orden_id])
+    assert entrega["estado"] == "confirmada"
     S.expire_all()
-    assert S.get(Orden, orden_id).estado_cobro == "cobrada"
-    assert _cajones_de_orden(S, orden_id) == []
-    # El audit propio de confirmar-cobro sí quedó.
+    orden = S.get(Orden, orden_id)
+    assert orden.estado_cobro == "cobrada"
+    assert orden.vuelto_monto == 15 and orden.vuelto_estado is None
+    assert _cajones_de_entrega(S, entrega["id"]) == []
+    assert not S.execute(select(TrabajoImpresion).where(
+        TrabajoImpresion.orden_id == orden_id, TrabajoImpresion.tipo == "ticket_vuelto")).first()
+    # El audit propio de la confirmación sí quedó.
     assert S.execute(select(AuditLog).where(
-        AuditLog.accion == "CONFIRMAR_COBRO_EFECTIVO", AuditLog.entidad_id == str(orden_id))
+        AuditLog.accion == "CONFIRMAR_ENTREGA_EFECTIVO", AuditLog.entidad_id == str(entrega["id"]))
     ).scalar_one()
 
 
@@ -476,8 +497,8 @@ def test_confirmar_cobro_no_depende_de_la_impresion(api, ctx, engine, S, monkeyp
 
 
 def test_reimprimir_no_crea_abrir_cajon(api, ctx, engine, S):
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])
-    assert _confirmar(api, ctx["resp_agente"], orden_id).status_code == 200
+    orden_id = _orden_de_vendedor(engine, ctx, "agente")
+    entrega = _cobrar(api, ctx, "agente", [orden_id])
     for _ in range(3):
         r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
                      headers=_auth(ctx["resp_agente"]))
@@ -487,7 +508,8 @@ def test_reimprimir_no_crea_abrir_cajon(api, ctx, engine, S):
     ).scalars().all()
     assert len(tickets) == 3
     # Sigue habiendo exactamente el ABRIR_CAJON de la confirmación.
-    assert len(_cajones_de_orden(S, orden_id)) == 1
+    assert len(_cajones_de_entrega(S, entrega["id"])) == 1
+    assert _cajones_de_orden(S, orden_id) == []
 
 
 def test_ticket_de_orden_con_tarjeta_nunca_crea_abrir_cajon(api, ctx, engine, S):
@@ -531,9 +553,10 @@ def test_ticket_de_orden_de_otra_tienda_403(api, ctx, engine):
 
 
 def test_agente_apagado_venta_guardada_y_trabajos_pendientes(api, ctx, S, token_agente):
-    """Sin que el agente haga poll: la orden se crea, se confirma y se encola
-    todo en PENDIENTE; nada se bloquea."""
+    """Sin que el agente haga poll: la orden se crea, se entrega, se confirma
+    y se encola todo en PENDIENTE; nada se bloquea."""
     _vaciar_cola(api, token_agente)
+    lote.abrir_caja(api, ctx["resp_agente"])
     r = api.post(
         "/api/ordenes/",
         # cliente_nombre explícito: desde la fase 1 de facturación es obligatorio al cobrar (422 sin él).
@@ -545,16 +568,17 @@ def test_agente_apagado_venta_guardada_y_trabajos_pendientes(api, ctx, S, token_
     assert r.status_code == 200, r.text
     orden_id = r.json()["id"]
 
-    assert _confirmar(api, ctx["resp_agente"], orden_id).status_code == 200
     r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
-                 headers=_auth(ctx["resp_agente"]))
-    assert r.status_code == 201
+                 headers=_auth(ctx["tomador_agente"]))
+    assert r.status_code == 201  # el ticket de venta sale desde que se crea la orden
+    entrega = lote.cobrar_por_lote(api, ctx["tomador_agente"], ctx["resp_agente"], [orden_id])
 
     S.expire_all()
     assert S.get(Orden, orden_id).estado_cobro == "cobrada"
-    trabajos = S.execute(select(TrabajoImpresion).where(TrabajoImpresion.orden_id == orden_id)
-                         ).scalars().all()
-    assert sorted(t.tipo for t in trabajos) == ["abrir_cajon", "ticket"]
+    trabajos = S.execute(select(TrabajoImpresion).where(
+        (TrabajoImpresion.orden_id == orden_id) | (TrabajoImpresion.entrega_id == entrega["id"]))
+    ).scalars().all()
+    assert sorted(t.tipo for t in trabajos) == ["abrir_cajon", "ticket", "ticket_vuelto"]
     assert all(t.estado == "pendiente" and t.tomado_at is None for t in trabajos)
 
     # Cuando el agente vuelve, los recoge.
@@ -568,13 +592,14 @@ def test_agente_apagado_venta_guardada_y_trabajos_pendientes(api, ctx, S, token_
 def test_cada_trabajo_reporta_su_propio_estado(api, ctx, engine, S, token_agente,
                                               res_ticket, res_cajon):
     _vaciar_cola(api, token_agente)
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])
-    assert _confirmar(api, ctx["resp_agente"], orden_id).status_code == 200
+    orden_id = _orden_de_vendedor(engine, ctx, "agente")
+    entrega = _cobrar(api, ctx, "agente", [orden_id])
     api.post("/api/impresion/ticket", json={"orden_id": orden_id},
              headers=_auth(ctx["resp_agente"]))
 
     pendientes = api.get("/api/impresion/agente/pendientes", headers=_agente(token_agente)).json()
-    por_tipo = {t["tipo"]: t for t in pendientes if t["orden_id"] == orden_id}
+    por_tipo = {t["tipo"]: t for t in pendientes
+                if t["orden_id"] == orden_id or t["entrega_id"] == entrega["id"]}
     assert set(por_tipo) == {"ticket", "abrir_cajon"}
     assert all(t["estado"] == "imprimiendo" for t in por_tipo.values())
 
@@ -587,8 +612,8 @@ def test_cada_trabajo_reporta_su_propio_estado(api, ctx, engine, S, token_agente
         assert r.status_code == 200
 
     estados = {t["tipo"]: t for t in api.get(
-        f"/api/impresion/trabajos?orden_id={orden_id}", headers=_auth(ctx["resp_agente"])
-    ).json()}
+        f"/api/impresion/trabajos?punto_id={ctx['tiendas']['agente']}", headers=_auth(ctx["resp_agente"])
+    ).json() if t["orden_id"] == orden_id or t["entrega_id"] == entrega["id"]}
     assert estados["ticket"]["estado"] == res_ticket
     assert estados["abrir_cajon"]["estado"] == res_cajon
     fallido = estados["ticket"] if res_ticket == "error" else estados["abrir_cajon"]
@@ -686,17 +711,21 @@ def test_indice_cajon_es_parcial(engine):
 def test_orden_admite_ticket_y_reimpresiones_pero_un_solo_abrir_cajon(api, ctx, engine, S):
     from sqlalchemy.exc import IntegrityError
 
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])
-    assert _confirmar(api, ctx["resp_agente"], orden_id).status_code == 200
+    orden_id = _orden_de_vendedor(engine, ctx, "agente")
+    entrega = _cobrar(api, ctx, "agente", [orden_id])
     for _ in range(4):  # ticket + 3 reimpresiones
         r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
                      headers=_auth(ctx["resp_agente"]))
         assert r.status_code == 201
     tipos = [t.tipo for t in S.execute(
         select(TrabajoImpresion).where(TrabajoImpresion.orden_id == orden_id)).scalars()]
-    assert tipos.count("ticket") == 4 and tipos.count("abrir_cajon") == 1
+    assert tipos.count("ticket") == 4 and tipos.count("abrir_cajon") == 0
+    assert len(_cajones_de_entrega(S, entrega["id"])) == 1
 
-    # Un segundo ABRIR_CAJON para la misma orden lo rechaza la propia BD.
+    # Un segundo ABRIR_CAJON para la misma orden lo rechaza la propia BD
+    # (cajones por orden anteriores a la 019).
+    _insertar_trabajo(engine, ctx["tiendas"]["agente"], ctx["resp_agente"]["user_id"],
+                      tipo="abrir_cajon", orden_id=orden_id)
     with pytest.raises(IntegrityError):
         _insertar_trabajo(engine, ctx["tiendas"]["agente"], ctx["resp_agente"]["user_id"],
                           tipo="abrir_cajon", orden_id=orden_id)
@@ -818,19 +847,15 @@ def test_reintentar_cajon_caducado_409(api, ctx, engine):
 # ---------------------------------------------------------------------------
 
 
-def test_ticket_efectivo_pendiente_409_y_tras_confirmar_se_imprime(api, ctx, engine, S):
+def test_ticket_efectivo_pendiente_se_imprime_desde_que_se_crea(api, ctx, engine, S):
+    """Migración 019: el cobro en efectivo se confirma después, por lote; el
+    ticket de venta sale desde que se crea la orden y no abre el cajón."""
     orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])  # efectivo, pendiente_recibir
-    r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
-                 headers=_auth(ctx["tomador_agente"]))
-    assert r.status_code == 409, r.text
-    assert not S.execute(select(TrabajoImpresion).where(
-        TrabajoImpresion.orden_id == orden_id)).first()
-
-    assert _confirmar(api, ctx["resp_agente"], orden_id).status_code == 200
     r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
                  headers=_auth(ctx["tomador_agente"]))
     assert r.status_code == 201, r.text
     assert r.json()["tipo"] == "ticket"
+    assert _cajones_de_orden(S, orden_id) == []
 
 
 @pytest.mark.parametrize("metodo", [MetodoPago.TARJETA, MetodoPago.TRANSFERENCIA])
@@ -856,15 +881,6 @@ def test_ticket_sin_impresora_y_efectivo_pendiente_da_imprimir_inactiva(api, ctx
                  headers=_auth(ctx["resp_sin_impresora"]))
     assert r.status_code == 409
     assert r.json()["detail"]["codigo"] == "IMPRIMIR_INACTIVA"
-    assert r.json()["detail"]["mensaje"]
-
-
-def test_ticket_con_impresora_y_efectivo_pendiente_da_pendiente_recibir(api, ctx, engine):
-    orden_id = _insertar_orden(engine, ctx["tiendas"]["agente"])  # pendiente_recibir
-    r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
-                 headers=_auth(ctx["tomador_agente"]))
-    assert r.status_code == 409
-    assert r.json()["detail"]["codigo"] == "PENDIENTE_RECIBIR"
     assert r.json()["detail"]["mensaje"]
 
 
