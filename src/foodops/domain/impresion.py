@@ -1,7 +1,7 @@
 """Lógica de impresión compartida entre routers.
 
 Vive aquí y no en router_impresion.py para que el router de entregas pueda
-encolar el ABRIR_CAJON automático y los tickets de vuelto sin un import
+encolar el ABRIR_CAJON automático y los tickets (de venta y de vuelto) sin un import
 circular (router_impresion ya importa de router_ordenes).
 """
 import logging
@@ -10,15 +10,21 @@ from typing import Optional
 
 from sqlalchemy import select
 
+# _orden_dict vive en un router; router_ordenes no importa este módulo, así
+# que no hay import circular.
+from foodops.api.router_ordenes import _orden_dict
 from foodops.core.audit import registrar_auditoria
 from foodops.db.models import (
     MOTIVO_CAJON_ENTREGA_EFECTIVO,
     TRABAJO_ESTADO_PENDIENTE,
     TRABAJO_TIPO_ABRIR_CAJON,
+    TRABAJO_TIPO_TICKET,
     TRABAJO_TIPO_TICKET_VUELTO,
     Orden,
+    OrdenItem,
     PuntoVenta,
     TrabajoImpresion,
+    Usuario,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,6 +76,54 @@ def encolar_cajon_por_entrega(session, entrega, usuario_id: int) -> Optional[Tra
     except Exception:
         logger.exception("No se pudo encolar ABRIR_CAJON para la entrega %s", entrega.id)
         return None
+
+
+def nombre_usuario(session, usuario_id: Optional[int]) -> Optional[str]:
+    if usuario_id is None:
+        return None
+    u = session.get(Usuario, usuario_id)
+    return (u.nombre_completo or u.username) if u else None
+
+
+def payload_ticket(session, orden: Orden, punto: PuntoVenta) -> dict:
+    """JSON estructurado del ticket de venta para el agente, NUNCA HTML (§9.1).
+
+    Mismos campos que _orden_dict (lo que hoy usa ticket.js en el navegador);
+    el agente es quien lo convierte a ESC/POS. Lo usan la impresión o
+    reimpresión manual (POST /api/impresion/ticket) y el ticket detallado que
+    sale al confirmar una entrega de efectivo.
+    """
+    items = session.execute(
+        select(OrdenItem).where(OrdenItem.orden_id == orden.id).order_by(OrdenItem.id)
+    ).scalars().all()
+    orden_d = _orden_dict(
+        orden,
+        items,
+        tomada_por_nombre=nombre_usuario(session, orden.tomada_por),
+        punto_nombre=punto.nombre,
+        confirmado_por_nombre=nombre_usuario(session, orden.confirmado_por),
+    )
+    # Los datos fiscales (NIT) no van al ticket ni se guardan en la cola de
+    # impresión: el ticket no es factura.
+    orden_d.pop("datos_factura", None)
+    return {"version": 1, "orden": orden_d}
+
+
+def encolar_ticket_orden(session, orden: Orden, punto: PuntoVenta, usuario_id: int) -> TrabajoImpresion:
+    """Crea un trabajo TICKET (ticket de venta detallado) de la orden. Hace
+    flush, no commit, y no revisa impresora_activa: eso lo decide quien llama,
+    que también pone el SAVEPOINT si el fallo no debe bloquear nada."""
+    trabajo = TrabajoImpresion(
+        punto_id=orden.punto_id,
+        tipo=TRABAJO_TIPO_TICKET,
+        payload=payload_ticket(session, orden, punto),
+        estado=TRABAJO_ESTADO_PENDIENTE,
+        solicitado_por=usuario_id,
+        orden_id=orden.id,
+    )
+    session.add(trabajo)
+    session.flush()
+    return trabajo
 
 
 def payload_ticket_vuelto(orden: Orden, punto: PuntoVenta, *, vendedor_nombre: Optional[str],

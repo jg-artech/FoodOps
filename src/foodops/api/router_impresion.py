@@ -18,7 +18,6 @@ from sqlalchemy import create_engine, or_, and_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from foodops.api.router_ordenes import _orden_dict
 from foodops.core.audit import registrar_auditoria
 from foodops.core.auth import (
     TokenData,
@@ -30,7 +29,10 @@ from foodops.core.auth import (
 from foodops.core.auth_agente import AgenteData, hash_token_agente, requiere_agente
 from foodops.core.config import settings
 from foodops.core.permisos_ordenes import ROLES_SOLO_ORDENES_DE_HOY
-from foodops.domain.impresion import es_reimpresion_vuelto
+# _payload_ticket se conserva con su nombre de siempre: lo importan pruebas
+# y vive en domain/impresion.py para que lo use también el router de entregas.
+from foodops.domain.impresion import encolar_ticket_orden, es_reimpresion_vuelto
+from foodops.domain.impresion import payload_ticket as _payload_ticket  # noqa: F401
 from foodops.utils.timeutils import limites_hoy_guatemala
 from foodops.db.models import (
     TRABAJO_ESTADO_ERROR,
@@ -38,15 +40,12 @@ from foodops.db.models import (
     TRABAJO_ESTADO_OK,
     TRABAJO_ESTADO_PENDIENTE,
     TRABAJO_TIPO_ABRIR_CAJON,
-    TRABAJO_TIPO_TICKET,
     TRABAJO_TIPO_TICKET_VUELTO,
     VUELTO_PREPARADO,
     Orden,
-    OrdenItem,
     PuntoVenta,
     TokenAgente,
     TrabajoImpresion,
-    Usuario,
 )
 
 logger = logging.getLogger(__name__)
@@ -145,35 +144,6 @@ def _trabajo_dict(t: TrabajoImpresion, incluir_payload: bool = False) -> dict:
     if incluir_payload:
         d["payload"] = t.payload
     return d
-
-
-def _nombre_usuario(session, usuario_id: Optional[int]) -> Optional[str]:
-    if usuario_id is None:
-        return None
-    u = session.get(Usuario, usuario_id)
-    return (u.nombre_completo or u.username) if u else None
-
-
-def _payload_ticket(session, orden: Orden, punto: PuntoVenta) -> dict:
-    """JSON estructurado para el agente, NUNCA HTML (§9.1).
-
-    Mismos campos que _orden_dict (lo que hoy usa ticket.js en el navegador);
-    el agente es quien lo convierte a ESC/POS.
-    """
-    items = session.execute(
-        select(OrdenItem).where(OrdenItem.orden_id == orden.id).order_by(OrdenItem.id)
-    ).scalars().all()
-    orden_d = _orden_dict(
-        orden,
-        items,
-        tomada_por_nombre=_nombre_usuario(session, orden.tomada_por),
-        punto_nombre=punto.nombre,
-        confirmado_por_nombre=_nombre_usuario(session, orden.confirmado_por),
-    )
-    # Los datos fiscales (NIT) no van al ticket ni se guardan en la cola de
-    # impresión: el ticket no es factura.
-    orden_d.pop("datos_factura", None)
-    return {"version": 1, "orden": orden_d}
 
 
 def _marcar_vuelto_preparado(session, trabajo: TrabajoImpresion) -> None:
@@ -384,15 +354,7 @@ def crear_trabajo_ticket(
                 },
             )
 
-        trabajo = TrabajoImpresion(
-            punto_id=orden.punto_id,
-            tipo=TRABAJO_TIPO_TICKET,
-            payload=_payload_ticket(session, orden, punto),
-            estado=TRABAJO_ESTADO_PENDIENTE,
-            solicitado_por=current_user.user_id,
-            orden_id=orden.id,
-        )
-        session.add(trabajo)
+        trabajo = encolar_ticket_orden(session, orden, punto, current_user.user_id)
         session.commit()
         return _trabajo_dict(trabajo)
     except HTTPException:

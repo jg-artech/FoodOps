@@ -65,7 +65,7 @@ from foodops.db.models_caja import (
     EntregaEfectivo,
     EntregaOrden,
 )
-from foodops.domain.impresion import encolar_cajon_por_entrega, encolar_ticket_vuelto
+from foodops.domain.impresion import encolar_cajon_por_entrega, encolar_ticket_orden, encolar_ticket_vuelto
 from foodops.domain.schemas_caja import EntregaEfectivoCreate, EntregaEfectivoResolver
 
 logger = logging.getLogger(__name__)
@@ -257,6 +257,18 @@ def _encolar_ticket_seguro(session, orden: Orden, punto: PuntoVenta, usuario_id:
         return None
 
 
+def _encolar_ticket_orden_seguro(session, orden: Orden, punto: PuntoVenta, usuario_id: int) -> Optional[int]:
+    """Encola el ticket detallado (tipo ticket) de una orden al confirmar la
+    entrega, sin bloquearla: si falla, la entrega y la orden quedan
+    confirmadas y el ticket se reimprime desde Órdenes."""
+    try:
+        with session.begin_nested():
+            return encolar_ticket_orden(session, orden, punto, usuario_id).id
+    except Exception:
+        logger.exception("No se pudo encolar el ticket detallado de la orden %s", orden.id)
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Vendedor
 # ---------------------------------------------------------------------------
@@ -399,6 +411,8 @@ def resolver_entrega(
 
     Confirmar: sus órdenes pasan a COBRADA y, por cada una con vuelto > 0, se
     guarda vuelto_monto y, con impresora activa, se encola un ticket_vuelto.
+    Con impresora activa se encola además el ticket detallado (tipo ticket)
+    de cada orden del lote, con o sin vuelto.
     También el ABRIR_CAJON de la entrega si la tienda tiene cajón. Nada de lo
     de impresión bloquea la confirmación.
     Rechazar: exige observación y libera las órdenes para otra entrega."""
@@ -442,6 +456,7 @@ def resolver_entrega(
 
         detalle_ordenes = []
         tickets = []
+        tickets_orden = []
 
         if body.accion == "confirmar":
             for f in filas:
@@ -466,7 +481,16 @@ def resolver_entrega(
                 trabajo_id = None
                 if vuelto > 0:
                     o.vuelto_monto = vuelto
-                    session.flush()
+                session.flush()
+                # Ticket detallado de cada orden, con o sin vuelto, ya con los
+                # montos confirmados: llega a quien prepara antes de que la
+                # orden esté lista. Solo con impresora por agente.
+                ticket_orden_id = None
+                if punto is not None and punto.impresora_activa:
+                    ticket_orden_id = _encolar_ticket_orden_seguro(session, o, punto, current_user.user_id)
+                    if ticket_orden_id is not None:
+                        tickets_orden.append(ticket_orden_id)
+                if vuelto > 0:
                     if punto is not None and punto.impresora_activa:
                         trabajo_id = _encolar_ticket_seguro(
                             session, o, punto, current_user.user_id,
@@ -482,6 +506,7 @@ def resolver_entrega(
                     # Productos y cargo de entrega de lo recibido.
                     "concepto": _concepto_cobro(session, o),
                     "ticket_vuelto_id": trabajo_id,
+                    "ticket_orden_id": ticket_orden_id,
                 })
             session.flush()
             encolar_cajon_por_entrega(session, entrega, current_user.user_id)
@@ -509,6 +534,7 @@ def resolver_entrega(
                 "observacion": body.observacion,
                 "ordenes": detalle_ordenes,
                 "tickets_vuelto": tickets,
+                "tickets_orden": tickets_orden,
             },
         )
         session.commit()

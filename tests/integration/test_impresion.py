@@ -206,6 +206,13 @@ def _cajones_de_orden(S, orden_id):
     ).scalars().all()
 
 
+def _trabajos_de_ordenes(S, orden_ids):
+    S.expire_all()
+    return S.execute(
+        select(TrabajoImpresion).where(TrabajoImpresion.orden_id.in_(orden_ids)).order_by(TrabajoImpresion.id)
+    ).scalars().all()
+
+
 @pytest.fixture(scope="module")
 def token_agente(api, ctx):
     return _regenerar_token(api, ctx, "agente")
@@ -465,8 +472,9 @@ def test_confirmar_entrega_con_cajon_inactivo_no_crea_abrir_cajon(api, ctx, engi
 
 
 def test_confirmar_entrega_no_depende_de_la_impresion(api, ctx, engine, S, monkeypatch):
-    """§8: si encolar el ABRIR_CAJON o el ticket de vuelto revienta, la
-    entrega se confirma igual y el vuelto queda pendiente de preparar."""
+    """§8: si encolar el ABRIR_CAJON, el ticket detallado o el ticket de
+    vuelto revienta, la entrega se confirma igual, las órdenes quedan
+    cobradas y el vuelto queda pendiente de preparar."""
     import foodops.api.router_entregas_efectivo as entregas
     import foodops.domain.impresion as impresion
 
@@ -475,20 +483,126 @@ def test_confirmar_entrega_no_depende_de_la_impresion(api, ctx, engine, S, monke
 
     monkeypatch.setattr(impresion, "registrar_auditoria", explota)
     monkeypatch.setattr(entregas, "encolar_ticket_vuelto", explota)
+    monkeypatch.setattr(entregas, "encolar_ticket_orden", explota)
     orden_id = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
-    entrega = _cobrar(api, ctx, "agente", [orden_id])
+    sin_vuelto = _orden_de_vendedor(engine, ctx, "agente", total=40)
+    entrega = _cobrar(api, ctx, "agente", [orden_id, sin_vuelto])
     assert entrega["estado"] == "confirmada"
     S.expire_all()
     orden = S.get(Orden, orden_id)
     assert orden.estado_cobro == "cobrada"
+    assert S.get(Orden, sin_vuelto).estado_cobro == "cobrada"
     assert orden.vuelto_monto == 15 and orden.vuelto_estado is None
     assert _cajones_de_entrega(S, entrega["id"]) == []
-    assert not S.execute(select(TrabajoImpresion).where(
-        TrabajoImpresion.orden_id == orden_id, TrabajoImpresion.tipo == "ticket_vuelto")).first()
+    # Ningún trabajo de las órdenes: ni ticket detallado ni ticket de vuelto.
+    assert _trabajos_de_ordenes(S, [orden_id, sin_vuelto]) == []
     # El audit propio de la confirmación sí quedó.
     assert S.execute(select(AuditLog).where(
         AuditLog.accion == "CONFIRMAR_ENTREGA_EFECTIVO", AuditLog.entidad_id == str(entrega["id"]))
     ).scalar_one()
+
+
+# ---------------------------------------------------------------------------
+# Ticket detallado por orden al confirmar la entrega de efectivo
+# ---------------------------------------------------------------------------
+
+
+def test_confirmar_lote_encola_un_ticket_detallado_por_orden(api, ctx, engine, S):
+    con_vuelto = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
+    sin_vuelto = _orden_de_vendedor(engine, ctx, "agente", total=60)
+    entrega = _cobrar(api, ctx, "agente", [con_vuelto, sin_vuelto])
+
+    trabajos = _trabajos_de_ordenes(S, [con_vuelto, sin_vuelto])
+    tickets = {t.orden_id: t for t in trabajos if t.tipo == "ticket"}
+    assert len([t for t in trabajos if t.tipo == "ticket"]) == 2
+    assert set(tickets) == {con_vuelto, sin_vuelto}
+    vueltos = [t for t in trabajos if t.tipo == "ticket_vuelto"]
+    assert [t.orden_id for t in vueltos] == [con_vuelto]
+    assert all(t.estado == "pendiente" and t.solicitado_por == ctx["resp_agente"]["user_id"]
+               for t in tickets.values())
+
+    # El ticket ya lleva el cobro confirmado: recibido y vuelto en la de vuelto.
+    o = tickets[con_vuelto].payload["orden"]
+    assert o["estado_cobro"] == "cobrada"
+    assert o["monto_recibido"] == 100 and o["vuelto_entregado"] == 15 and o["vuelto_monto"] == 15
+    assert o["items"] and "datos_factura" not in o
+    o = tickets[sin_vuelto].payload["orden"]
+    assert o["estado_cobro"] == "cobrada" and o["monto_recibido"] == 60 and o["vuelto_entregado"] == 0
+
+    log = S.execute(select(AuditLog).where(
+        AuditLog.accion == "CONFIRMAR_ENTREGA_EFECTIVO", AuditLog.entidad_id == str(entrega["id"]))
+    ).scalar_one()
+    assert sorted(log.detalle["tickets_orden"]) == sorted(t.id for t in tickets.values())
+    assert {d["id"]: d["ticket_orden_id"] for d in log.detalle["ordenes"]} == {
+        k: t.id for k, t in tickets.items()}
+
+
+def test_confirmar_lote_sin_impresora_no_encola_nada(api, ctx, engine, S):
+    ordenes = [
+        _orden_de_vendedor(engine, ctx, "sin_impresora", total=85, dinero_recibido=100, vuelto=15),
+        _orden_de_vendedor(engine, ctx, "sin_impresora", total=60),
+    ]
+    entrega = _cobrar(api, ctx, "sin_impresora", ordenes)
+    assert entrega["estado"] == "confirmada"
+    assert _trabajos_de_ordenes(S, ordenes) == []
+    assert S.execute(select(TrabajoImpresion).where(TrabajoImpresion.entrega_id == entrega["id"])).first() is None
+    log = S.execute(select(AuditLog).where(
+        AuditLog.accion == "CONFIRMAR_ENTREGA_EFECTIVO", AuditLog.entidad_id == str(entrega["id"]))
+    ).scalar_one()
+    assert log.detalle["tickets_orden"] == []
+
+
+def test_registrar_entrega_sin_confirmar_no_encola_nada(api, ctx, engine, S):
+    lote.abrir_caja(api, ctx["resp_agente"])
+    ordenes = [
+        _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15),
+        _orden_de_vendedor(engine, ctx, "agente", total=60),
+    ]
+    r = lote.entregar(api, ctx["tomador_agente"], ordenes)
+    assert r.status_code == 200, r.text
+    assert _trabajos_de_ordenes(S, ordenes) == []
+    assert S.execute(select(TrabajoImpresion).where(TrabajoImpresion.entrega_id == r.json()["id"])).first() is None
+    # Se libera para no dejar la entrega pendiente a las pruebas que siguen.
+    assert lote.resolver(api, ctx["resp_agente"], r.json()["id"], accion="rechazar",
+                         observacion="prueba sin confirmar").status_code == 200
+
+
+def test_fallo_del_ticket_de_una_orden_no_revierte_la_confirmacion(api, ctx, engine, S, monkeypatch):
+    import foodops.api.router_entregas_efectivo as entregas
+
+    falla = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
+    sale = _orden_de_vendedor(engine, ctx, "agente", total=60)
+    original = entregas.encolar_ticket_orden
+
+    def falla_una(session, orden, *a, **k):
+        if orden.id == falla:
+            raise RuntimeError("fallo simulado al encolar el ticket")
+        return original(session, orden, *a, **k)
+
+    monkeypatch.setattr(entregas, "encolar_ticket_orden", falla_una)
+    entrega = _cobrar(api, ctx, "agente", [falla, sale])
+    assert entrega["estado"] == "confirmada"
+    S.expire_all()
+    assert S.get(Orden, falla).estado_cobro == "cobrada"
+    assert S.get(Orden, sale).estado_cobro == "cobrada"
+    trabajos = _trabajos_de_ordenes(S, [falla, sale])
+    assert [t.orden_id for t in trabajos if t.tipo == "ticket"] == [sale]
+    # El vuelto de la orden que falló no se ve afectado.
+    assert [t.orden_id for t in trabajos if t.tipo == "ticket_vuelto"] == [falla]
+    assert len(_cajones_de_entrega(S, entrega["id"])) == 1
+    # Queda con reimpresión disponible.
+    r = api.post("/api/impresion/ticket", json={"orden_id": falla}, headers=_auth(ctx["resp_agente"]))
+    assert r.status_code == 201
+
+
+def test_ticket_detallado_es_igual_al_de_la_reimpresion(api, ctx, engine, S):
+    orden_id = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
+    _cobrar(api, ctx, "agente", [orden_id])
+    r = api.post("/api/impresion/ticket", json={"orden_id": orden_id}, headers=_auth(ctx["resp_agente"]))
+    assert r.status_code == 201
+    tickets = [t for t in _trabajos_de_ordenes(S, [orden_id]) if t.tipo == "ticket"]
+    assert len(tickets) == 2
+    assert tickets[0].payload == tickets[1].payload
 
 
 # ---------------------------------------------------------------------------
@@ -506,7 +620,8 @@ def test_reimprimir_no_crea_abrir_cajon(api, ctx, engine, S):
     tickets = S.execute(select(TrabajoImpresion).where(
         TrabajoImpresion.orden_id == orden_id, TrabajoImpresion.tipo == "ticket")
     ).scalars().all()
-    assert len(tickets) == 3
+    # 4 = el ticket detallado que encola la confirmación de la entrega + las 3 reimpresiones.
+    assert len(tickets) == 4
     # Sigue habiendo exactamente el ABRIR_CAJON de la confirmación.
     assert len(_cajones_de_entrega(S, entrega["id"])) == 1
     assert _cajones_de_orden(S, orden_id) == []
@@ -571,6 +686,7 @@ def test_agente_apagado_venta_guardada_y_trabajos_pendientes(api, ctx, S, token_
     r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
                  headers=_auth(ctx["tomador_agente"]))
     assert r.status_code == 201  # el ticket de venta sale desde que se crea la orden
+    ticket_creacion = r.json()["id"]
     entrega = lote.cobrar_por_lote(api, ctx["tomador_agente"], ctx["resp_agente"], [orden_id])
 
     S.expire_all()
@@ -578,7 +694,14 @@ def test_agente_apagado_venta_guardada_y_trabajos_pendientes(api, ctx, S, token_
     trabajos = S.execute(select(TrabajoImpresion).where(
         (TrabajoImpresion.orden_id == orden_id) | (TrabajoImpresion.entrega_id == entrega["id"]))
     ).scalars().all()
-    assert sorted(t.tipo for t in trabajos) == ["abrir_cajon", "ticket", "ticket_vuelto"]
+    # Dos "ticket": el de venta, que pidió el vendedor al crear la orden, y
+    # el detallado que encola la confirmación de la entrega, a nombre del
+    # cajero. Más el ticket de vuelto y el cajón de la entrega.
+    assert sorted(t.tipo for t in trabajos) == ["abrir_cajon", "ticket", "ticket", "ticket_vuelto"]
+    tickets = {t.id: t for t in trabajos if t.tipo == "ticket"}
+    assert tickets[ticket_creacion].solicitado_por == ctx["tomador_agente"]["user_id"]
+    (ticket_confirmacion,) = [t for i, t in tickets.items() if i != ticket_creacion]
+    assert ticket_confirmacion.solicitado_por == ctx["resp_agente"]["user_id"]
     assert all(t.estado == "pendiente" and t.tomado_at is None for t in trabajos)
 
     # Cuando el agente vuelve, los recoge.
@@ -594,29 +717,35 @@ def test_cada_trabajo_reporta_su_propio_estado(api, ctx, engine, S, token_agente
     _vaciar_cola(api, token_agente)
     orden_id = _orden_de_vendedor(engine, ctx, "agente")
     entrega = _cobrar(api, ctx, "agente", [orden_id])
-    api.post("/api/impresion/ticket", json={"orden_id": orden_id},
-             headers=_auth(ctx["resp_agente"]))
+    r = api.post("/api/impresion/ticket", json={"orden_id": orden_id},
+                 headers=_auth(ctx["resp_agente"]))
+    # La misma orden tiene dos "ticket" (el detallado de la confirmación y
+    # este reimpreso): cada trabajo se identifica por su id, no por su tipo.
+    ticket_id = r.json()["id"]
+    (cajon,) = _cajones_de_entrega(S, entrega["id"])
+    (ticket_confirmacion,) = [t.id for t in _trabajos_de_ordenes(S, [orden_id])
+                              if t.tipo == "ticket" and t.id != ticket_id]
 
-    pendientes = api.get("/api/impresion/agente/pendientes", headers=_agente(token_agente)).json()
-    por_tipo = {t["tipo"]: t for t in pendientes
-                if t["orden_id"] == orden_id or t["entrega_id"] == entrega["id"]}
-    assert set(por_tipo) == {"ticket", "abrir_cajon"}
-    assert all(t["estado"] == "imprimiendo" for t in por_tipo.values())
+    pendientes = {t["id"]: t for t in api.get(
+        "/api/impresion/agente/pendientes", headers=_agente(token_agente)).json()}
+    assert {ticket_id, cajon.id, ticket_confirmacion} <= set(pendientes)
+    assert all(pendientes[i]["estado"] == "imprimiendo" for i in (ticket_id, cajon.id, ticket_confirmacion))
 
-    for tipo, res in (("ticket", res_ticket), ("abrir_cajon", res_cajon)):
+    for trabajo_id, res in ((ticket_id, res_ticket), (cajon.id, res_cajon), (ticket_confirmacion, "ok")):
         body = {"estado": res}
         if res == "error":
             body["error"] = "sin papel"
-        r = api.post(f"/api/impresion/agente/trabajos/{por_tipo[tipo]['id']}/resultado",
+        r = api.post(f"/api/impresion/agente/trabajos/{trabajo_id}/resultado",
                      json=body, headers=_agente(token_agente))
         assert r.status_code == 200
 
-    estados = {t["tipo"]: t for t in api.get(
+    estados = {t["id"]: t for t in api.get(
         f"/api/impresion/trabajos?punto_id={ctx['tiendas']['agente']}", headers=_auth(ctx["resp_agente"])
-    ).json() if t["orden_id"] == orden_id or t["entrega_id"] == entrega["id"]}
-    assert estados["ticket"]["estado"] == res_ticket
-    assert estados["abrir_cajon"]["estado"] == res_cajon
-    fallido = estados["ticket"] if res_ticket == "error" else estados["abrir_cajon"]
+    ).json()}
+    assert estados[ticket_id]["estado"] == res_ticket
+    assert estados[cajon.id]["estado"] == res_cajon
+    assert estados[ticket_confirmacion]["estado"] == "ok"
+    fallido = estados[ticket_id] if res_ticket == "error" else estados[cajon.id]
     assert fallido["error"] == "sin papel"
     assert S.execute(select(AuditLog).where(
         AuditLog.accion == "FALLO_IMPRESION", AuditLog.entidad_id == str(fallido["id"]))
@@ -719,7 +848,8 @@ def test_orden_admite_ticket_y_reimpresiones_pero_un_solo_abrir_cajon(api, ctx, 
         assert r.status_code == 201
     tipos = [t.tipo for t in S.execute(
         select(TrabajoImpresion).where(TrabajoImpresion.orden_id == orden_id)).scalars()]
-    assert tipos.count("ticket") == 4 and tipos.count("abrir_cajon") == 0
+    # 5 = el ticket detallado que encola la confirmación de la entrega + los 4 pedidos aquí.
+    assert tipos.count("ticket") == 5 and tipos.count("abrir_cajon") == 0
     assert len(_cajones_de_entrega(S, entrega["id"])) == 1
 
     # Un segundo ABRIR_CAJON para la misma orden lo rechaza la propia BD
