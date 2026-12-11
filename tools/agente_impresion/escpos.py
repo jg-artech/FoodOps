@@ -158,6 +158,13 @@ def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Le
         out += [_linea(t) for t in _partir(o["notas_especiales"], ancho)]
 
     out += [sep, ALINEAR_CENTRO, _linea("¡Gracias por su compra!"), ALINEAR_IZQ]
+    # Leyenda de vuelto: solo si el payload trae el bloque "vuelto" (junto a
+    # "orden") con su monto. Sin ese bloque el ticket queda como siempre.
+    bloque_vuelto = payload.get("vuelto")
+    if isinstance(bloque_vuelto, dict) and bloque_vuelto.get("vuelto") is not None:
+        out += [ALINEAR_CENTRO, NEGRITA_ON, DOBLE_ALTO]
+        out += [_linea(t) for t in _partir(f"VUELTO: {_q(bloque_vuelto['vuelto'])}", ancho)]
+        out += [TAMANO_NORMAL, NEGRITA_OFF, ALINEAR_IZQ]
     out += [ALIMENTAR_ANTES_CORTE, CORTE_TOTAL]
     return b"".join(out)
 

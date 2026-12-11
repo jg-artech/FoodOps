@@ -275,6 +275,32 @@ def test_ticket_respeta_el_ancho():
         assert len(visible) <= 32 + 4
 
 
+def test_ticket_con_bloque_vuelto_lleva_la_leyenda_grande_al_final():
+    datos = escpos.ticket({"orden": ORDEN, "vuelto": {"vuelto": 15}})
+    leyenda = "VUELTO: Q15.00\n".encode("cp858")
+    assert datos.count(leyenda) == 1
+    # Grande (negrita y doble alto), después del cierre y justo antes del corte.
+    bloque = (escpos.ALINEAR_CENTRO + escpos.NEGRITA_ON + escpos.DOBLE_ALTO + leyenda
+              + escpos.TAMANO_NORMAL + escpos.NEGRITA_OFF + escpos.ALINEAR_IZQ)
+    assert datos.endswith(bloque + FIN_DE_TICKET)
+    assert datos.index("¡Gracias por su compra!".encode("cp858")) < datos.index(leyenda)
+    assert datos.count(CORTE_TOTAL) == 1
+
+
+@pytest.mark.parametrize("extra", [{}, {"vuelto": None}, {"vuelto": "x"}, {"vuelto": {}},
+                                   {"vuelto": {"vuelto": None}}])
+def test_ticket_sin_bloque_vuelto_queda_igual(extra):
+    base = escpos.ticket({"orden": ORDEN})
+    assert escpos.ticket({"orden": ORDEN, **extra}) == base
+    assert b"VUELTO:" not in base
+
+
+def test_ticket_con_bloque_vuelto_por_el_camino_del_agente():
+    datos = bytes_para_trabajo(
+        {"id": 1, "tipo": "ticket", "payload": {"orden": ORDEN, "vuelto": {"vuelto": 15}}}, _config())
+    assert "VUELTO: Q15.00".encode("cp858") in datos and datos.endswith(FIN_DE_TICKET)
+
+
 @pytest.mark.parametrize("payload", [None, "<html>ticket</html>", {"orden": "x"}, {}])
 def test_ticket_rechaza_payload_que_no_es_json_de_orden(payload):
     with pytest.raises(ValueError):
