@@ -813,6 +813,12 @@ def test_bloqueos_cierre_lista_todos_en_el_orden_del_cierre(api, S, tienda):
         ("INVENTARIO_CIERRE", 1),
     ]
     assert "status_code" not in d["bloqueos"][0]
+    # Los vueltos sin entregar traen sus órdenes, para ir a marcar cada una.
+    (sin_entregar,) = [x for x in d["bloqueos"] if x["codigo"] == "VUELTOS_SIN_ENTREGAR"]
+    assert sin_entregar["ordenes"] == [
+        {"id": b, "numero_orden": _leer(S, Orden, b).numero_orden, "cliente_nombre": "Cliente",
+         "estado": "pendiente", "vuelto": 40.0}]
+    assert all("ordenes" not in x for x in d["bloqueos"] if x["codigo"] != "VUELTOS_SIN_ENTREGAR")
     r = _cerrar(api, tienda, 500)
     assert r.status_code == 409 and r.json()["detail"] == d["bloqueos"][0]["mensaje"]
 

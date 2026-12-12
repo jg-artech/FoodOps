@@ -488,7 +488,8 @@ def _bloqueos_cierre(session, caja: CajaDiaria, punto_id: int) -> list[dict]:
 
     Fuente única de la regla: la pantalla de cierre la lee por
     GET /caja/bloqueos-cierre en vez de contar por su cuenta. Cada bloqueo:
-    {codigo, cantidad, mensaje, status_code}. Las órdenes canceladas nunca
+    {codigo, cantidad, mensaje, status_code}; VUELTOS_SIN_ENTREGAR trae
+    además sus órdenes. Las órdenes canceladas nunca
     bloquean (una orden en efectivo cancelada antes de entregarse conserva
     estado_cobro = pendiente_recibir).
     """
@@ -537,16 +538,30 @@ def _bloqueos_cierre(session, caja: CajaDiaria, punto_id: int) -> list[dict]:
     agregar("VUELTOS_SIN_PREPARAR", n, 409,
             f"No se puede cerrar la caja: hay {n} vuelto(s) pendiente(s) de preparar")
 
-    # Vueltos preparados que el cliente aún no recibe (019).
-    n = session.execute(
-        select(func.count(Orden.id)).where(
+    # Vueltos preparados que el cliente aún no recibe (019). Van con sus
+    # órdenes: "Vuelto entregado" se marca en Cocina (pendiente o
+    # preparando) o en Órdenes del POS (listo), y la pantalla lleva a cada una.
+    sin_entregar = session.execute(
+        select(Orden).where(
             Orden.punto_id == punto_id,
             Orden.vuelto_estado.in_((VUELTO_PREPARADO, VUELTO_PREPARADO_MANUAL)),
             Orden.estado != OrdenEstado.CANCELADO,
-        )
-    ).scalar_one()
+        ).order_by(Orden.id)
+    ).scalars().all()
+    n = len(sin_entregar)
     agregar("VUELTOS_SIN_ENTREGAR", n, 409,
             f"No se puede cerrar la caja: hay {n} vuelto(s) preparado(s) sin entregar al cliente")
+    if n:
+        bloqueos[-1]["ordenes"] = [
+            {
+                "id": o.id,
+                "numero_orden": o.numero_orden,
+                "cliente_nombre": o.cliente_nombre,
+                "estado": o.estado.value,
+                "vuelto": float(o.vuelto_monto) if o.vuelto_monto is not None else None,
+            }
+            for o in sin_entregar
+        ]
 
     inv_cierre = session.execute(
         select(InventarioDiario).where(
@@ -573,7 +588,7 @@ def bloqueos_cierre(current_user: TokenData = Depends(requiere_rol(*_ROLES_TIEND
             "caja_id": caja.id,
             "fecha": caja.fecha.isoformat(),
             "puede_cerrar": not bloqueos,
-            "bloqueos": [{k: b[k] for k in ("codigo", "cantidad", "mensaje")} for b in bloqueos],
+            "bloqueos": [{k: v for k, v in b.items() if k != "status_code"} for b in bloqueos],
         }
     finally:
         session.close()

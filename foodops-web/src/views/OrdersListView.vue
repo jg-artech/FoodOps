@@ -85,6 +85,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/store/index'
 import OrderCard from '@/components/OrderCard.vue'
 import api from '@/services/api'
@@ -186,7 +187,18 @@ async function cambiarEstado(orden, nuevoEstado) {
   }
 }
 
+// Se puede abrir ya filtrada desde otra pantalla (p. ej. el cierre de caja
+// manda a marcar un vuelto): ?periodo=todas&tab=listo&q=<numero de orden>.
+const route = useRoute()
+function aplicarQuery() {
+  const { periodo: p, tab, q } = route.query
+  if (p === 'todas' && puedeVerTodasLasFechas.value) periodo.value = 'todas'
+  if (tabs.some((t) => t.value === tab)) tabActivo.value = tab
+  if (typeof q === 'string') busqueda.value = q
+}
+
 onMounted(() => {
+  aplicarQuery()
   loading.value = true
   fetchOrdenes().finally(() => loading.value = false)
   pollTimer = setInterval(fetchOrdenes, 5000)

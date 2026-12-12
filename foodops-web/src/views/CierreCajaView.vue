@@ -45,7 +45,20 @@
       <div v-for="b in bloqueos" :key="b.codigo" class="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-800">
         <p class="font-bold mb-1">⚠️ {{ tituloBloqueo(b) }}</p>
         <p v-if="ACCIONES[b.codigo]?.ayuda" class="text-xs mb-1">{{ ACCIONES[b.codigo].ayuda }}</p>
-        <RouterLink v-if="ACCIONES[b.codigo]" :to="ACCIONES[b.codigo].ruta" class="underline font-semibold">
+        <!-- Vueltos sin entregar: cada orden lleva a donde está su botón. -->
+        <ul v-if="b.ordenes?.length" class="mt-2 space-y-1">
+          <li v-for="o in b.ordenes" :key="o.id" class="flex items-center justify-between gap-2 bg-white/70 rounded-lg px-3 py-2">
+            <span class="min-w-0 truncate">
+              <span class="font-semibold">{{ o.numero_orden }}</span> · {{ o.cliente_nombre || 'Sin nombre' }}
+              <span class="text-xs opacity-70">({{ o.estado }})</span>
+            </span>
+            <span class="flex items-center gap-3 shrink-0">
+              <span class="font-bold tabular-nums">{{ formatQ(o.vuelto ?? 0) }}</span>
+              <RouterLink :to="rutaVuelto(o)" class="underline font-semibold text-xs">{{ enlaceVuelto(o) }}</RouterLink>
+            </span>
+          </li>
+        </ul>
+        <RouterLink v-else-if="ACCIONES[b.codigo]" :to="ACCIONES[b.codigo].ruta" class="underline font-semibold">
           {{ ACCIONES[b.codigo].enlace }}
         </RouterLink>
       </div>
@@ -132,13 +145,23 @@ const ACCIONES = {
     ruta: '/caja', enlace: 'Ir a Caja →',
   },
   VUELTOS_SIN_ENTREGAR: {
-    ayuda: 'Marca "Vuelto entregado" en Cocina u Órdenes cuando el cliente lo reciba.',
-    ruta: '/ordenes', enlace: 'Ir a Órdenes →',
+    ayuda: 'Marca "Vuelto entregado" cuando el cliente lo reciba: en Cocina si la orden aún se prepara, o en Órdenes del POS si ya está lista.',
+    ruta: '/pos/ordenes', enlace: 'Ir a Órdenes →',
   },
   INVENTARIO_CIERRE: {
     ayuda: '',
     ruta: '/caja/inventario/cierre', enlace: 'Completar inventario →',
   },
+}
+
+// "Vuelto entregado" está en Cocina (pendiente o preparando) y en Órdenes
+// del POS solo con la orden en listo.
+function rutaVuelto(o) {
+  if (o.estado === 'pendiente' || o.estado === 'preparando') return '/cocina'
+  return { path: '/pos/ordenes', query: { periodo: 'todas', tab: o.estado === 'listo' ? 'listo' : 'todas', q: o.numero_orden } }
+}
+function enlaceVuelto(o) {
+  return o.estado === 'pendiente' || o.estado === 'preparando' ? 'Ir a Cocina →' : 'Ir a Órdenes →'
 }
 
 function tituloBloqueo(b) {
