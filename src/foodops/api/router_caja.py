@@ -482,6 +482,103 @@ def caja_actual(current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)))
         session.close()
 
 
+def _bloqueos_cierre(session, caja: CajaDiaria, punto_id: int) -> list[dict]:
+    """Todo lo que hoy impide cerrar la caja, en el orden en que
+    POST /caja/cerrar lo evalúa (el cierre responde con el primero).
+
+    Fuente única de la regla: la pantalla de cierre la lee por
+    GET /caja/bloqueos-cierre en vez de contar por su cuenta. Cada bloqueo:
+    {codigo, cantidad, mensaje, status_code}. Las órdenes canceladas nunca
+    bloquean (una orden en efectivo cancelada antes de entregarse conserva
+    estado_cobro = pendiente_recibir).
+    """
+    bloqueos = []
+
+    def agregar(codigo, cantidad, status_code, mensaje):
+        if cantidad:
+            bloqueos.append({"codigo": codigo, "cantidad": int(cantidad),
+                             "status_code": status_code, "mensaje": mensaje})
+
+    # Entregas de efectivo sin confirmar ni rechazar (migraciones 018 y 019):
+    # el cajero las resuelve antes de cerrar. Va primero: sus órdenes siguen
+    # PENDIENTE_RECIBIR hasta confirmarla.
+    n = session.execute(
+        select(func.count(EntregaEfectivo.id)).where(
+            EntregaEfectivo.caja_id == caja.id,
+            EntregaEfectivo.estado == ENTREGA_PENDIENTE,
+        )
+    ).scalar_one()
+    agregar("ENTREGAS_PENDIENTES", n, 409,
+            f"No se puede cerrar la caja: hay {n} entrega(s) de efectivo sin confirmar")
+
+    # Efectivo sin confirmar: cada orden PENDIENTE_RECIBIR es dinero que,
+    # hasta este momento, nadie ha verificado que realmente llegó a la caja.
+    n = session.execute(
+        select(func.count(Orden.id)).where(
+            Orden.punto_id == punto_id,
+            Orden.estado_cobro == ESTADO_COBRO_PENDIENTE,
+            Orden.estado != OrdenEstado.CANCELADO,
+        )
+    ).scalar_one()
+    agregar("ORDENES_PENDIENTES_RECIBIR", n, 400,
+            f"No se puede cerrar la caja: hay {n} orden(es) en efectivo sin confirmar el cobro")
+
+    # Vueltos sin preparar de entregas confirmadas (019): el ticket de vuelto
+    # falló o sigue en cola, o falta marcarlo a mano. Si se cerrara, el
+    # vuelto que se entregue después quedaría fuera del cuadre.
+    n = session.execute(
+        select(func.count(Orden.id)).where(
+            Orden.punto_id == punto_id,
+            Orden.vuelto_monto.is_not(None),
+            Orden.vuelto_estado.is_(None),
+            Orden.estado != OrdenEstado.CANCELADO,
+        )
+    ).scalar_one()
+    agregar("VUELTOS_SIN_PREPARAR", n, 409,
+            f"No se puede cerrar la caja: hay {n} vuelto(s) pendiente(s) de preparar")
+
+    # Vueltos preparados que el cliente aún no recibe (019).
+    n = session.execute(
+        select(func.count(Orden.id)).where(
+            Orden.punto_id == punto_id,
+            Orden.vuelto_estado.in_((VUELTO_PREPARADO, VUELTO_PREPARADO_MANUAL)),
+            Orden.estado != OrdenEstado.CANCELADO,
+        )
+    ).scalar_one()
+    agregar("VUELTOS_SIN_ENTREGAR", n, 409,
+            f"No se puede cerrar la caja: hay {n} vuelto(s) preparado(s) sin entregar al cliente")
+
+    inv_cierre = session.execute(
+        select(InventarioDiario).where(
+            InventarioDiario.caja_id == caja.id,
+            InventarioDiario.momento == "cierre",
+        )
+    ).scalars().first()
+    agregar("INVENTARIO_CIERRE", 0 if inv_cierre and inv_cierre.completado else 1, 400,
+            "Debe completar el conteo de inventario de cierre antes de cerrar la caja")
+    return bloqueos
+
+
+@router.get("/caja/bloqueos-cierre")
+def bloqueos_cierre(current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA))):
+    """Lo que impide cerrar la caja abierta de la tienda, con los mismos
+    permisos y la misma regla que POST /caja/cerrar. Solo lectura."""
+    session = Session()
+    try:
+        exigir_rol_con_efectivo(current_user)
+        punto_id = exigir_punto_propio(current_user)
+        caja = _get_caja_abierta(session, punto_id)
+        bloqueos = _bloqueos_cierre(session, caja, punto_id)
+        return {
+            "caja_id": caja.id,
+            "fecha": caja.fecha.isoformat(),
+            "puede_cerrar": not bloqueos,
+            "bloqueos": [{k: b[k] for k in ("codigo", "cantidad", "mensaje")} for b in bloqueos],
+        }
+    finally:
+        session.close()
+
+
 @router.post("/caja/cerrar")
 def cerrar_caja(
     body: CajaDiariaCerrarRequest,
@@ -495,91 +592,11 @@ def cerrar_caja(
         punto_id = exigir_punto_propio(current_user)
         caja = _get_caja_abierta(session, punto_id)
 
-        # No se cierra con entregas de efectivo sin confirmar ni rechazar
-        # (migraciones 018 y 019): el cajero las resuelve antes de cerrar.
-        # Va primero: sus órdenes siguen PENDIENTE_RECIBIR hasta confirmarla.
-        entregas_pendientes = session.execute(
-            select(func.count(EntregaEfectivo.id)).where(
-                EntregaEfectivo.caja_id == caja.id,
-                EntregaEfectivo.estado == ENTREGA_PENDIENTE,
-            )
-        ).scalar_one()
-        if entregas_pendientes:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"No se puede cerrar la caja: hay {entregas_pendientes} entrega(s) "
-                    "de efectivo sin confirmar"
-                ),
-            )
-
-        # Tampoco con efectivo sin confirmar: cada orden
-        # PENDIENTE_RECIBIR es dinero que, hasta este momento, nadie ha
-        # verificado que realmente llegó a la caja.
-        pendientes = session.execute(
-            select(func.count(Orden.id)).where(
-                Orden.punto_id == punto_id,
-                Orden.estado_cobro == ESTADO_COBRO_PENDIENTE,
-                Orden.estado != OrdenEstado.CANCELADO,
-            )
-        ).scalar_one()
-        if pendientes:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"No se puede cerrar la caja: hay {pendientes} orden(es) "
-                    "en efectivo sin confirmar el cobro"
-                ),
-            )
-
-        # Ni con vueltos sin preparar de entregas confirmadas (019): el ticket
-        # de vuelto falló o sigue en cola, o falta marcarlo a mano. Si se
-        # cerrara, el vuelto que se entregue después quedaría fuera del cuadre.
-        vueltos_sin_preparar = session.execute(
-            select(func.count(Orden.id)).where(
-                Orden.punto_id == punto_id,
-                Orden.vuelto_monto.is_not(None),
-                Orden.vuelto_estado.is_(None),
-                Orden.estado != OrdenEstado.CANCELADO,
-            )
-        ).scalar_one()
-        if vueltos_sin_preparar:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"No se puede cerrar la caja: hay {vueltos_sin_preparar} vuelto(s) "
-                    "pendiente(s) de preparar"
-                ),
-            )
-
-        # Ni con vueltos preparados que el cliente aún no recibe (019).
-        vueltos_sin_entregar = session.execute(
-            select(func.count(Orden.id)).where(
-                Orden.punto_id == punto_id,
-                Orden.vuelto_estado.in_((VUELTO_PREPARADO, VUELTO_PREPARADO_MANUAL)),
-                Orden.estado != OrdenEstado.CANCELADO,
-            )
-        ).scalar_one()
-        if vueltos_sin_entregar:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"No se puede cerrar la caja: hay {vueltos_sin_entregar} vuelto(s) "
-                    "preparado(s) sin entregar al cliente"
-                ),
-            )
-
-        inv_cierre = session.execute(
-            select(InventarioDiario).where(
-                InventarioDiario.caja_id == caja.id,
-                InventarioDiario.momento == "cierre",
-            )
-        ).scalars().first()
-        if not inv_cierre or not inv_cierre.completado:
-            raise HTTPException(
-                status_code=400,
-                detail="Debe completar el conteo de inventario de cierre antes de cerrar la caja",
-            )
+        # Mismos bloqueos, en el mismo orden, que muestra
+        # GET /caja/bloqueos-cierre: se responde con el primero.
+        bloqueos = _bloqueos_cierre(session, caja, punto_id)
+        if bloqueos:
+            raise HTTPException(status_code=bloqueos[0]["status_code"], detail=bloqueos[0]["mensaje"])
 
         efectivo_esperado = _calcular_efectivo_esperado(session, caja)
         descuadre = body.efectivo_contado - efectivo_esperado

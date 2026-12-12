@@ -781,6 +781,71 @@ def test_cierre_bloqueado_con_ticket_de_vuelto_en_error(api, S, tienda_imp):
     assert float(r.json()["descuadre"]) == 0
 
 
+URL_BLOQUEOS = "/api/caja/bloqueos-cierre"
+
+
+def _bloqueos(api, quien):
+    return api.get(URL_BLOQUEOS, headers=_auth(quien))
+
+
+def test_bloqueos_cierre_lista_todos_en_el_orden_del_cierre(api, S, tienda):
+    """El endpoint lista todos los bloqueos, en el orden en que POST /cerrar
+    los evalúa, y el cierre responde con el primero, mismo texto."""
+    entregada = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0)
+    _entregar(api, tienda["vendedor"], [entregada], 50)  # entrega pendiente
+    _orden(S, tienda, tienda["vendedor2"], 30, recibido=30, vuelto=0)  # sin entregar
+    a = _orden(S, tienda, tienda["vendedor2"], 95, recibido=100, vuelto=5)
+    b = _orden(S, tienda, tienda["vendedor2"], 60, recibido=100, vuelto=40)
+    eid = _entregar(api, tienda["vendedor2"], [a, b], 200).json()["id"]
+    assert _resolver(api, tienda["resp"], eid).status_code == 200  # 2 vueltos sin preparar
+    assert api.put(f"{URL_VUELTOS}/{b}/preparado-manual", headers=_auth(tienda["resp"])).status_code == 200
+
+    r = _bloqueos(api, tienda["resp"])
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["caja_id"] == tienda["caja"] and d["fecha"] == HOY.isoformat()
+    assert d["puede_cerrar"] is False
+    assert [(x["codigo"], x["cantidad"]) for x in d["bloqueos"]] == [
+        ("ENTREGAS_PENDIENTES", 1),
+        ("ORDENES_PENDIENTES_RECIBIR", 2),  # la de la entrega pendiente y la no entregada
+        ("VUELTOS_SIN_PREPARAR", 1),
+        ("VUELTOS_SIN_ENTREGAR", 1),
+        ("INVENTARIO_CIERRE", 1),
+    ]
+    assert "status_code" not in d["bloqueos"][0]
+    r = _cerrar(api, tienda, 500)
+    assert r.status_code == 409 and r.json()["detail"] == d["bloqueos"][0]["mensaje"]
+
+
+def test_orden_cancelada_sin_entregar_no_bloquea_el_cierre(api, S, tienda):
+    """Caso de Centro del 2026-12-11: una orden en efectivo cancelada antes
+    de entregarse conserva estado_cobro = pendiente_recibir y no bloquea."""
+    _inventario_cierre(S, tienda, tienda["caja"])
+    _orden(S, tienda, tienda["vendedor"], 105, recibido=105, vuelto=0, estado=OrdenEstado.CANCELADO)
+    d = _bloqueos(api, tienda["resp"]).json()
+    assert d == {"caja_id": tienda["caja"], "fecha": HOY.isoformat(), "puede_cerrar": True, "bloqueos": []}
+    r = _cerrar(api, tienda, 500)
+    assert r.status_code == 200, r.text
+    assert float(r.json()["descuadre"]) == 0
+
+
+def test_bloqueos_cierre_solo_inventario(api, S, tienda):
+    d = _bloqueos(api, tienda["resp"]).json()
+    assert [x["codigo"] for x in d["bloqueos"]] == ["INVENTARIO_CIERRE"]
+    _inventario_cierre(S, tienda, tienda["caja"])
+    assert _bloqueos(api, tienda["resp"]).json()["puede_cerrar"] is True
+
+
+def test_bloqueos_cierre_permisos_y_sin_caja(api, S, empresa, tienda):
+    """Mismos permisos que POST /cerrar: solo el responsable de la tienda
+    (gerente_punto no entra a caja; admin y gerente general no operan efectivo)."""
+    for quien in ("vendedor", "cocinero", "gerente_punto", "admin", "gerente_general"):
+        assert _bloqueos(api, tienda[quien]).status_code == 403, quien
+    sin_caja = _crear_tienda(S, empresa, caja=False)
+    r = _bloqueos(api, sin_caja["resp"])
+    assert r.status_code == 400 and "No hay caja abierta" in r.json()["detail"]
+
+
 def test_ciclo_con_la_caja_de_ayer_abierta(api, S, empresa):
     """Regla 14 ajustada: con la caja de ayer abierta no se abre la de hoy,
     pero el vendedor sí entrega contra ella (órdenes de ayer), se cierra
