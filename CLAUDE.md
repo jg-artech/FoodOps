@@ -47,7 +47,9 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - cajas_diarias.cierre_detalle guarda la foto fija del desglose del esperado al cerrar; el reporte la lee sin recalcular. Las cajas cerradas antes de la 020 se reconstruyen y se marcan reconstruido.
 - GET /api/caja/cierres/{id}/reporte (pantalla /caja/cierres/:id, botón "Ver reporte del cierre"): responsable solo su tienda; gerente general y admin todas. 409 con la caja abierta.
 - Las ventas del reporte (por método y por producto del menú) cubren las órdenes no canceladas desde el cierre de la caja anterior de la tienda hasta este cierre, con cualquier método de pago. Por producto: se agrupa por nombre del menú (exacto o seguido de " ("), por categoría y precio pagado; lo que no está en el menú va a "Sin categoría"; cargos de entrega aparte.
-- Fase 2 pendiente: historial de cierres por tienda, revisión de gerencia (observacion_gerente) y exportación a Excel.
+- Historial (migración 021): GET /api/caja/cierres (pantalla /caja/cierres, menú "📋 Cierres"), por fecha de caja, últimos 30 días por defecto y máximo 366, con filtro de tienda (gerencia) y de revisión. Responsable: su tienda; gerente general y admin: todas.
+- Revisión de gerencia: PUT /api/caja/cierres/{id}/revision, solo gerente general y admin; observación opcional en observacion_gerente, revisada_por y revisada_at; se puede volver a guardar y cada cambio queda en auditoría (CIERRE_REVISADO).
+- Excel (openpyxl): GET /api/caja/cierres/excel (historial con los mismos filtros) y GET /api/caja/cierres/{id}/reporte/excel (una hoja por sección), con los permisos de su pantalla. El reporte y su Excel salen de _armar_reporte() en router_caja.py.
 
 ## Cocina: personal y responsable por orden (migración 016)
 - El personal de cocina es un catálogo por tienda (tabla personal_cocina), sin vínculo con los usuarios del sistema. No se borra: se desactiva.
@@ -89,7 +91,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Frontend: Vue 3, Vite, Pinia. El build sale de foodops-web/dist y se sube al servidor, donde nginx lo sirve.
 - Las direcciones del servidor, las IPs y los dominios de producción están en la documentación de despliegue, no aquí. No los copies a ningún archivo del repositorio.
 - No hagas SSH, curl ni consultas SQL contra producción, salvo que Jorge lo pida de forma explícita para esa tarea.
-- Migración más reciente: 020_arqueo_y_foto_cierre, en local y en producción (desplegada el 2026-12-12).
+- Migración más reciente: 021_revision_cierre, en local y en producción (desplegada el 2026-12-12).
 
 ## Reglas de trabajo
 - No hagas git push ni despliegues sin aprobación explícita de Jorge en el mensaje actual. Sin esa aprobación, Jorge lo hace a mano.
@@ -106,6 +108,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 ## Estado al cierre de la última sesión
 
 **Producción**
+- Backend y frontend en producción: commit c145644 (historial de cierres, revisión de gerencia y Excel; migración 021 y dependencia openpyxl 3.1.2), desplegado el 2026-12-12 a las 06:08 UTC sin cajas abiertas; 210 órdenes antes y después. Bundle index-f473e3ad.js. Respaldo /root/backup_pre_historial_cierres_20261212_0607.dump (31 tablas con datos, sha256 27659dcf...), con copia en ~/respaldos-foodops/; commit anterior en /root/head_pre_historial_cierres.txt (3f81a08); frontend anterior en /root/frontend-dist-pre-historial-cierres/ (index-6acf9a30.js). Purga de Cloudflare pendiente de Jorge.
 - Backend y frontend en producción: commit 3f81a08 (reporte de cierre, migración 020), desplegado el 2026-12-12 a las 05:40 UTC sin cajas abiertas; 210 órdenes antes y después. Bundle index-6acf9a30.js. Respaldo /root/backup_pre_reporte_cierre_20261212_0539.dump (30 tablas con datos, sha256 2512dd74...), con copia en ~/respaldos-foodops/; commit anterior en /root/head_pre_reporte_cierre.txt (b1e9471); frontend anterior en /root/frontend-dist-pre-reporte-cierre/ (index-31976ded.js). Purga de Cloudflare pendiente de Jorge.
 - Backend en producción: commit b1e9471 (bloqueos de cierre), desplegado el 2026-12-12 a las 02:05 UTC sin migraciones, con Centro sin caja abierta; base en 019_entrega_por_lote_y_vuelto, 210 órdenes. Respaldo /root/backup_pre_bloqueos_cierre_20261212_0205.dump (30 tablas con datos, sha256 ff6d757f...), con copia en ~/respaldos-foodops/; commit anterior en /root/head_pre_bloqueos_cierre.txt (4af7ea3). El push lo hace Jorge a mano (desde la PC de desarrollo el remoto HTTPS no tiene credenciales y la llave SSH no está en GitHub).
 - Historial, ticket detallado por orden al confirmar una entrega (4af7ea3): desplegado el 2026-12-12 a las 00:24 UTC. Pendiente: avisar a Centro del papel extra por lote y probarlo con una entrega real.
