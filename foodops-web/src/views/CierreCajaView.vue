@@ -19,6 +19,10 @@
         <div class="flex justify-between"><span class="text-gray-500">Efectivo esperado</span><span class="font-bold">{{ formatQ(caja.efectivo_esperado ?? 0) }}</span></div>
         <div class="flex justify-between"><span class="text-gray-500">Efectivo contado</span><span class="font-bold">{{ formatQ(caja.efectivo_contado ?? 0) }}</span></div>
       </div>
+      <RouterLink v-if="caja?.estado === 'cerrada' && caja?.id" :to="`/caja/cierres/${caja.id}`"
+        class="block w-full text-center bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 rounded-xl">
+        Ver reporte del cierre
+      </RouterLink>
       <RouterLink to="/caja" class="block w-full text-center border border-gray-300 text-gray-600 font-semibold py-3 rounded-xl hover:bg-gray-50">
         Volver a Caja
       </RouterLink>
@@ -71,13 +75,35 @@
 
     <!-- Paso 2: conteo físico -->
     <div v-else class="space-y-4">
+      <!-- Arqueo: cuántos billetes y monedas de cada valor hay en la caja.
+           El total es el efectivo contado. -->
       <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
-        <label class="block font-bold text-gray-700 mb-3">¿Cuánto contaste en caja?</label>
-        <div class="flex items-center gap-3">
-          <span class="text-2xl font-bold text-gray-500">Q</span>
-          <input v-model.number="efectivoContado" type="number" min="0" step="0.01" autofocus
-            class="flex-1 text-3xl font-black text-center border-2 border-gray-300 rounded-xl px-4 py-3 focus:outline-none focus:border-orange-400" />
+        <p class="font-bold text-gray-700 mb-1">Arqueo de caja</p>
+        <p class="text-xs text-gray-500 mb-3">Escribe cuántos billetes y monedas contaste de cada valor.</p>
+        <div v-for="grupo in GRUPOS" :key="grupo.tipo" class="mb-3">
+          <p class="text-xs font-bold uppercase tracking-wider text-gray-400 mb-1">{{ grupo.titulo }}</p>
+          <div v-for="d in grupo.denominaciones" :key="claveDenominacion(d)"
+            class="grid grid-cols-[5rem_1fr_6rem] items-center gap-3 py-1">
+            <span class="font-semibold text-gray-700">{{ formatQ(d.valor) }}</span>
+            <input v-model="cantidades[claveDenominacion(d)]" type="number" min="0" step="1" inputmode="numeric"
+              placeholder="0"
+              class="border rounded-lg px-3 py-2 text-right focus:outline-none focus:ring-2 focus:ring-orange-400"
+              :class="cantidadValida(cantidades[claveDenominacion(d)]) ? 'border-gray-300' : 'border-red-400'" />
+            <span class="text-right tabular-nums text-gray-600">{{ formatQ(subtotalCentavos(d, cantidades[claveDenominacion(d)]) / 100) }}</span>
+          </div>
         </div>
+        <div class="flex justify-between items-center border-t pt-3 mt-2">
+          <span class="font-bold text-gray-700">Total contado</span>
+          <span class="text-2xl font-black tabular-nums">{{ formatQ(efectivoContado) }}</span>
+        </div>
+        <p v-if="!arqueoValido" class="text-xs text-red-500 mt-1">Las cantidades deben ser números enteros, sin negativos.</p>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+        <label class="block font-bold text-gray-700 mb-1">Observación (opcional)</label>
+        <textarea v-model="observacion" maxlength="500" rows="2"
+          placeholder="Ej.: se separó el fondo de mañana, faltante explicado por..."
+          class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400"></textarea>
       </div>
 
       <p v-if="errorMsg" class="text-red-500 text-sm text-center">{{ errorMsg }}</p>
@@ -86,7 +112,7 @@
         <button @click="paso = 1" class="flex-1 border border-gray-300 text-gray-600 font-semibold py-3 rounded-xl hover:bg-gray-50">
           ← Volver
         </button>
-        <button @click="confirmar = true" :disabled="efectivoContado === '' || efectivoContado === null"
+        <button @click="confirmar = true" :disabled="!arqueoValido"
           class="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-xl transition disabled:opacity-40">
           CERRAR CAJA
         </button>
@@ -111,7 +137,10 @@
 
 <script setup>
 import { formatQ } from '@/utils/moneda.js'
-import { computed, ref, onMounted } from 'vue'
+import {
+  DENOMINACIONES, cantidadValida, claveDenominacion, lineasArqueo, subtotalCentavos, totalArqueo,
+} from '@/utils/arqueo.js'
+import { computed, reactive, ref, onMounted } from 'vue'
 import api from '@/services/api'
 
 const UMBRAL = 10
@@ -126,7 +155,14 @@ const submitting = ref(false)
 const confirmar = ref(false)
 const errorMsg = ref('')
 const paso = ref(1)
-const efectivoContado = ref('')
+const cantidades = reactive({})
+const observacion = ref('')
+const efectivoContado = computed(() => totalArqueo(cantidades))
+const arqueoValido = computed(() => Object.values(cantidades).every(cantidadValida))
+const GRUPOS = [
+  { tipo: 'billete', titulo: 'Billetes', denominaciones: DENOMINACIONES.filter((d) => d.tipo === 'billete') },
+  { tipo: 'moneda', titulo: 'Monedas', denominaciones: DENOMINACIONES.filter((d) => d.tipo === 'moneda') },
+]
 const puedeCerrar = computed(() => Array.isArray(bloqueos.value) && bloqueos.value.length === 0)
 
 // Qué hacer con cada bloqueo. Un código nuevo del backend se muestra igual,
@@ -193,11 +229,18 @@ async function cerrarCaja() {
   errorMsg.value = ''
   submitting.value = true
   try {
-    const { data } = await api.post('/api/caja/cerrar', { efectivo_contado: efectivoContado.value })
+    // El efectivo contado lo calcula el backend como la suma del arqueo.
+    const { data } = await api.post('/api/caja/cerrar', {
+      arqueo: lineasArqueo(cantidades),
+      observacion: observacion.value.trim() || null,
+    })
     caja.value = data
     confirmar.value = false
   } catch (e) {
-    errorMsg.value = e.response?.data?.detail || 'Error al cerrar la caja'
+    const detail = e.response?.data?.detail
+    errorMsg.value = Array.isArray(detail)
+      ? detail.map((d) => d.msg).join('. ')
+      : (detail || 'Error al cerrar la caja')
     confirmar.value = false
   } finally {
     submitting.value = false

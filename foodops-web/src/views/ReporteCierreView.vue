@@ -1,0 +1,246 @@
+<template>
+  <div class="max-w-3xl mx-auto px-4 py-6 space-y-4">
+    <div class="flex items-center justify-between">
+      <h1 class="text-2xl font-bold text-gray-800">Reporte de cierre</h1>
+      <RouterLink to="/caja" class="text-sm text-gray-500 hover:text-gray-700">← Caja</RouterLink>
+    </div>
+
+    <div v-if="loading" class="text-center py-12 text-gray-400">Cargando...</div>
+    <div v-else-if="error" class="bg-red-50 border border-red-200 rounded-2xl p-4 text-sm text-red-700">{{ error }}</div>
+
+    <template v-else-if="rep">
+      <!-- Encabezado -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <p class="text-lg font-bold text-gray-800">{{ rep.caja.punto_nombre }} · Caja del {{ fecha(rep.caja.fecha) }}</p>
+        <p class="text-gray-500">Abierta por {{ rep.caja.abierta_por_nombre || '—' }} el {{ fechaHora(rep.caja.created_at) }}</p>
+        <p class="text-gray-500">Cerrada por {{ rep.caja.cerrada_por_nombre || '—' }} el {{ fechaHora(rep.caja.cerrada_at) }}</p>
+        <p v-if="rep.caja.observacion_cierre" class="mt-2 text-gray-700"><span class="font-semibold">Observación:</span> {{ rep.caja.observacion_cierre }}</p>
+        <p v-if="rep.reconstruido" class="mt-3 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-2">
+          Esta caja se cerró antes de guardar el detalle del cierre: el desglose se reconstruyó con los datos actuales y no tiene arqueo.
+        </p>
+      </section>
+
+      <!-- Resultado -->
+      <section class="rounded-2xl p-5 text-white" :class="cuadra ? 'bg-green-600' : 'bg-red-500'">
+        <p class="text-sm opacity-80">{{ rotuloDescuadre }}</p>
+        <p class="text-3xl font-black">{{ formatQ(rep.caja.descuadre ?? 0) }}</p>
+        <div class="flex gap-6 text-sm mt-2 opacity-90">
+          <span>Esperado: <strong>{{ formatQ(rep.caja.efectivo_esperado ?? 0) }}</strong></span>
+          <span>Contado: <strong>{{ formatQ(rep.caja.efectivo_contado ?? 0) }}</strong></span>
+        </div>
+      </section>
+
+      <!-- Cuadre paso a paso -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-3">Cómo se calculó el efectivo esperado</h2>
+        <div v-for="f in filasCuadre" :key="f.texto" class="flex justify-between py-1"
+          :class="f.total ? 'border-t mt-1 pt-2 font-bold' : ''">
+          <span class="text-gray-600">{{ f.texto }}</span>
+          <span class="tabular-nums" :class="f.signo === '-' ? 'text-red-600' : ''">
+            {{ f.signo === '-' ? '-' : '' }}{{ formatQ(f.monto) }}
+          </span>
+        </div>
+      </section>
+
+      <!-- Arqueo -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-3">Arqueo (billetes y monedas contados)</h2>
+        <p v-if="!rep.arqueo" class="text-gray-400">Sin arqueo por denominación: se registró solo el total contado.</p>
+        <table v-else class="w-full">
+          <thead class="text-xs text-gray-400 uppercase"><tr>
+            <th class="text-left py-1">Denominación</th><th class="text-right">Cantidad</th><th class="text-right">Subtotal</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="l in rep.arqueo.lineas" :key="l.tipo + l.denominacion" class="border-t">
+              <td class="py-1">{{ l.tipo === 'billete' ? 'Billete' : 'Moneda' }} de {{ formatQ(l.denominacion) }}</td>
+              <td class="text-right tabular-nums">{{ l.cantidad }}</td>
+              <td class="text-right tabular-nums">{{ formatQ(l.subtotal) }}</td>
+            </tr>
+            <tr class="border-t font-bold">
+              <td class="py-1" colspan="2">Total</td>
+              <td class="text-right tabular-nums">{{ formatQ(rep.arqueo.total) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- Ventas que forman el efectivo -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-1">Ventas en efectivo de la caja</h2>
+        <p class="text-xs text-gray-500 mb-3">Entregas de efectivo confirmadas, con sus órdenes.</p>
+        <p v-if="!rep.cuadre.entregas.length" class="text-gray-400">No hubo entregas confirmadas.</p>
+        <div v-for="e in rep.cuadre.entregas" :key="e.entrega_id" class="border-t py-2">
+          <div class="flex justify-between">
+            <span class="font-semibold">{{ e.vendedor || 'Vendedor' }} → {{ e.cajero || 'Cajero' }} · {{ hora(e.confirmado_at) }}</span>
+            <span class="tabular-nums font-semibold">{{ formatQ(e.recibido) }}</span>
+          </div>
+          <table class="w-full text-xs mt-1">
+            <tbody>
+              <tr v-for="o in e.ordenes" :key="o.orden_id" :class="o.cancelada ? 'line-through text-gray-400' : 'text-gray-600'">
+                <td class="py-0.5">{{ o.numero_orden }} · {{ o.cliente_nombre || 'Sin nombre' }}</td>
+                <td class="text-right tabular-nums">Total {{ formatQ(o.total) }}</td>
+                <td class="text-right tabular-nums">Recibido {{ formatQ(o.recibido) }}</td>
+                <td class="text-right tabular-nums">Vuelto {{ formatQ(o.vuelto_entregado) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Gastos -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-3">Gastos ({{ formatQ(rep.cuadre.total_gastos) }})</h2>
+        <p v-if="!rep.cuadre.gastos.length" class="text-gray-400">Sin gastos.</p>
+        <table v-else class="w-full">
+          <tbody>
+            <tr v-for="g in rep.cuadre.gastos" :key="g.gasto_id" class="border-t">
+              <td class="py-1">
+                <p class="text-gray-800">{{ g.descripcion }}</p>
+                <p class="text-xs text-gray-400">{{ g.categoria }} · {{ g.registrado_por || '—' }} · {{ fechaHora(g.created_at) }}</p>
+              </td>
+              <td class="text-right tabular-nums align-top">{{ formatQ(g.monto) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- Fondos de repartidor -->
+      <section v-if="fondos.length" class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-3">Fondos de repartidor</h2>
+        <div v-for="f in fondos" :key="f.fondo_id" class="flex justify-between border-t py-1">
+          <span>{{ f.repartidor || 'Repartidor' }} · {{ f.monto_liquidado === null ? 'sin liquidar' : 'liquidado ' + formatQ(f.monto_liquidado) }}</span>
+          <span class="tabular-nums">{{ formatQ(f.monto_entregado) }}</span>
+        </div>
+      </section>
+
+      <!-- Ventas del día por método -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-1">Ventas del día ({{ formatQ(rep.ventas_del_dia.total) }})</h2>
+        <p class="text-xs text-gray-500 mb-3">Órdenes no canceladas del día de la caja, por método de pago. Solo el efectivo entra al cuadre.</p>
+        <div v-for="m in rep.ventas_del_dia.por_metodo" :key="m.metodo" class="flex justify-between border-t py-1">
+          <span class="capitalize">{{ m.metodo }} · {{ m.ordenes }} orden(es)</span>
+          <span class="tabular-nums">{{ formatQ(m.total) }}</span>
+        </div>
+        <details v-if="rep.ventas_del_dia.otros_metodos.length" class="mt-2">
+          <summary class="cursor-pointer text-xs text-gray-500">Ver órdenes con tarjeta o transferencia</summary>
+          <div v-for="o in rep.ventas_del_dia.otros_metodos" :key="o.orden_id" class="flex justify-between text-xs text-gray-600 py-0.5">
+            <span>{{ o.numero_orden }} · {{ o.cliente_nombre || 'Sin nombre' }} · {{ o.metodo }}</span>
+            <span class="tabular-nums">{{ formatQ(o.total) }}</span>
+          </div>
+        </details>
+      </section>
+
+      <!-- Inventario -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-1">Inventario contado</h2>
+        <p class="text-xs text-gray-500 mb-3">
+          Apertura: {{ descripcionInventario(rep.inventario.apertura) }} ·
+          Cierre: {{ descripcionInventario(rep.inventario.cierre) }}
+        </p>
+        <p v-if="!rep.inventario.items.length" class="text-gray-400">No hay conteos registrados en esta caja.</p>
+        <table v-else class="w-full">
+          <thead class="text-xs text-gray-400 uppercase"><tr>
+            <th class="text-left py-1">Item</th><th class="text-right">Apertura</th><th class="text-right">Cierre</th>
+            <th class="text-right">Consumo</th><th class="text-right">Diferencia</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="i in rep.inventario.items" :key="i.item_id" class="border-t">
+              <td class="py-1">{{ i.nombre }} <span class="text-xs text-gray-400">({{ i.unidad }})</span></td>
+              <td class="text-right tabular-nums">{{ i.apertura ?? '—' }}</td>
+              <td class="text-right tabular-nums">{{ i.cierre ?? '—' }}</td>
+              <td class="text-right tabular-nums">{{ consumo[i.item_id]?.consumo_real ?? '—' }}</td>
+              <td class="text-right tabular-nums" :class="consumo[i.item_id]?.diferencia ? 'text-red-600 font-semibold' : ''">
+                {{ consumo[i.item_id]?.diferencia ?? '—' }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- Cancelaciones -->
+      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
+        <h2 class="font-bold text-gray-800 mb-3">Órdenes canceladas durante la caja</h2>
+        <p v-if="!rep.cancelaciones.length" class="text-gray-400">Ninguna.</p>
+        <div v-for="c in rep.cancelaciones" :key="(c.orden_id || '') + c.created_at" class="border-t py-1">
+          <p class="text-gray-800">{{ c.numero_orden || 'Orden' }} · {{ c.motivo || 'sin motivo' }}</p>
+          <p class="text-xs text-gray-400">Desde {{ c.origen }} · {{ c.cancelada_por || '—' }} · {{ fechaHora(c.created_at) }}</p>
+        </div>
+      </section>
+    </template>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import api from '@/services/api'
+import { formatQ } from '@/utils/moneda.js'
+import { hora } from '@/utils/entregasEfectivo.js'
+
+const UMBRAL = 10
+
+const route = useRoute()
+const rep = ref(null)
+const loading = ref(true)
+const error = ref('')
+
+const cuadra = computed(() => Math.abs(Number(rep.value?.caja.descuadre ?? 0)) <= UMBRAL)
+const rotuloDescuadre = computed(() => {
+  const d = Number(rep.value?.caja.descuadre ?? 0)
+  if (Math.abs(d) < 0.005) return 'Cuadra'
+  return d < 0 ? 'Faltante' : 'Sobrante'
+})
+
+const filasCuadre = computed(() => {
+  const c = rep.value.cuadre
+  const filas = [
+    { texto: 'Fondo inicial', monto: c.fondo_inicial },
+    { texto: 'Recibido en entregas de efectivo confirmadas', monto: c.recibido_entregas },
+    { texto: 'Vuelto entregado a clientes', monto: c.vuelto_entregado, signo: '-' },
+  ]
+  if (c.cobro_por_orden_sin_entrega) {
+    filas.push({ texto: 'Cobrado por orden (antes de la entrega por lote)', monto: c.cobro_por_orden_sin_entrega })
+  }
+  filas.push({ texto: 'Gastos', monto: c.total_gastos, signo: '-' })
+  if (c.total_fondos_pendientes) filas.push({ texto: 'Fondos de repartidor sin liquidar', monto: c.total_fondos_pendientes, signo: '-' })
+  if (c.total_fondos_liquidados) filas.push({ texto: 'Fondos de repartidor liquidados', monto: c.total_fondos_liquidados })
+  filas.push({ texto: 'Efectivo esperado', monto: c.efectivo_esperado, total: true })
+  return filas
+})
+
+const fondos = computed(() => [...(rep.value?.cuadre.fondos_pendientes || []), ...(rep.value?.cuadre.fondos_liquidados || [])])
+const consumo = computed(() => Object.fromEntries((rep.value?.inventario.consumo || []).map((c) => [c.item_id, c])))
+
+function aFecha(iso) {
+  if (!iso) return null
+  const d = new Date(String(iso).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? '' : 'Z'))
+  return Number.isNaN(d.getTime()) ? null : d
+}
+function fechaHora(iso) {
+  const d = aFecha(iso)
+  return d ? d.toLocaleString('es-GT', { dateStyle: 'short', timeStyle: 'short' }) : '—'
+}
+function fecha(iso) {
+  // Fecha de la caja (YYYY-MM-DD, sin hora): se muestra tal cual, sin zona horaria.
+  const [a, m, d] = String(iso || '').split('-')
+  return a && m && d ? `${d}/${m}/${a}` : iso
+}
+function descripcionInventario(inv) {
+  if (!inv) return 'no registrado'
+  return `${inv.completado ? 'completo' : 'incompleto'}, ${inv.registrado_por || '—'}`
+}
+
+onMounted(async () => {
+  try {
+    const { data } = await api.get(`/api/caja/cierres/${route.params.id}/reporte`)
+    rep.value = data
+  } catch (e) {
+    const s = e.response?.status
+    error.value = s === 403 ? 'No tienes acceso al cierre de esta tienda.'
+      : s === 404 ? 'No se encontró esa caja.'
+        : (e.response?.data?.detail || 'No se pudo cargar el reporte.')
+  } finally {
+    loading.value = false
+  }
+})
+</script>
