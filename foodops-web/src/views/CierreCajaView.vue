@@ -34,18 +34,23 @@
         <p class="text-xs text-amber-600">El efectivo esperado final se calcula en el backend al confirmar el cierre (incluye ventas en efectivo y liquidaciones del día).</p>
       </div>
 
-      <div v-if="!inventarioCierreCompleto" class="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-800">
-        <p class="font-bold mb-1">⚠️ Falta el conteo de inventario de cierre</p>
-        <RouterLink to="/caja/inventario/cierre" class="underline font-semibold">Completar inventario →</RouterLink>
+      <!-- Bloqueos: los calcula el backend con la misma regla que el cierre
+           (GET /api/caja/bloqueos-cierre); la pantalla no cuenta por su cuenta. -->
+      <div v-if="errorBloqueos" class="bg-red-50 border border-red-200 rounded-2xl p-4 text-sm text-red-700">
+        <p class="font-bold mb-1">⚠️ No se pudo revisar si la caja se puede cerrar</p>
+        <p class="text-xs mb-2">{{ errorBloqueos }}</p>
+        <button @click="cargar" class="underline font-semibold">Reintentar</button>
       </div>
 
-      <div v-if="cobrosPendientes > 0" class="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-800">
-        <p class="font-bold mb-1">⚠️ {{ cobrosPendientes }} orden(es) en efectivo sin confirmar el cobro</p>
-        <p class="text-xs mb-1">No se puede cerrar caja hasta confirmar cuánto se recibió de verdad en cada una.</p>
-        <RouterLink to="/caja/cobros-pendientes" class="underline font-semibold">Confirmar cobros →</RouterLink>
+      <div v-for="b in bloqueos" :key="b.codigo" class="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-800">
+        <p class="font-bold mb-1">⚠️ {{ tituloBloqueo(b) }}</p>
+        <p v-if="ACCIONES[b.codigo]?.ayuda" class="text-xs mb-1">{{ ACCIONES[b.codigo].ayuda }}</p>
+        <RouterLink v-if="ACCIONES[b.codigo]" :to="ACCIONES[b.codigo].ruta" class="underline font-semibold">
+          {{ ACCIONES[b.codigo].enlace }}
+        </RouterLink>
       </div>
 
-      <button @click="paso = 2" :disabled="!inventarioCierreCompleto || cobrosPendientes > 0"
+      <button @click="paso = 2" :disabled="!puedeCerrar"
         class="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-4 rounded-xl text-lg transition disabled:opacity-40">
         Continuar al conteo →
       </button>
@@ -93,21 +98,52 @@
 
 <script setup>
 import { formatQ } from '@/utils/moneda.js'
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import api from '@/services/api'
 
 const UMBRAL = 10
 
 const caja = ref(null)
 const actual = ref(null)
-const inventarioCierreCompleto = ref(false)
+// null mientras no se sepa: el botón sigue deshabilitado si la consulta falla.
+const bloqueos = ref(null)
+const errorBloqueos = ref('')
 const loading = ref(true)
 const submitting = ref(false)
 const confirmar = ref(false)
 const errorMsg = ref('')
 const paso = ref(1)
 const efectivoContado = ref('')
-const cobrosPendientes = ref(0)
+const puedeCerrar = computed(() => Array.isArray(bloqueos.value) && bloqueos.value.length === 0)
+
+// Qué hacer con cada bloqueo. Un código nuevo del backend se muestra igual,
+// con su mensaje y sin enlace.
+const ACCIONES = {
+  ENTREGAS_PENDIENTES: {
+    ayuda: 'Confírmalas o recházalas antes de cerrar.',
+    ruta: '/caja/cobros-pendientes', enlace: 'Ir a Cobros pendientes →',
+  },
+  ORDENES_PENDIENTES_RECIBIR: {
+    ayuda: 'El vendedor debe entregar ese efectivo desde "Efectivo en mano" en el POS; después se confirma en Cobros pendientes. Las órdenes canceladas no cuentan.',
+    ruta: '/caja/cobros-pendientes', enlace: 'Ir a Cobros pendientes →',
+  },
+  VUELTOS_SIN_PREPARAR: {
+    ayuda: 'Reintenta el ticket de vuelto o márcalo preparado en Caja.',
+    ruta: '/caja', enlace: 'Ir a Caja →',
+  },
+  VUELTOS_SIN_ENTREGAR: {
+    ayuda: 'Marca "Vuelto entregado" en Cocina u Órdenes cuando el cliente lo reciba.',
+    ruta: '/ordenes', enlace: 'Ir a Órdenes →',
+  },
+  INVENTARIO_CIERRE: {
+    ayuda: '',
+    ruta: '/caja/inventario/cierre', enlace: 'Completar inventario →',
+  },
+}
+
+function tituloBloqueo(b) {
+  return b.mensaje.replace(/^No se puede cerrar la caja: hay /, '')
+}
 
 async function cargar() {
   loading.value = true
@@ -116,16 +152,14 @@ async function cargar() {
     actual.value = data
     caja.value = data
     if (data.estado === 'abierta') {
-      const { data: inv } = await api.get('/api/inventario/diario/cierre')
-      inventarioCierreCompleto.value = !!inv.completado
-      // Mismo bloqueo que ya aplica el backend en POST /api/caja/cerrar -
-      // se muestra antes de que lo descubran al intentar cerrar.
-      const { data: pendientes } = await api.get('/api/ordenes/', {
-        params: { estado_cobro: 'pendiente_recibir' },
-      })
-      // Las canceladas conservan estado_cobro = pendiente_recibir, pero el
-      // backend no las cuenta para el cierre: aquí tampoco.
-      cobrosPendientes.value = pendientes.filter((o) => o.estado !== 'cancelado').length
+      bloqueos.value = null
+      errorBloqueos.value = ''
+      try {
+        const { data: b } = await api.get('/api/caja/bloqueos-cierre')
+        bloqueos.value = b.bloqueos
+      } catch (e) {
+        errorBloqueos.value = e.response?.data?.detail || 'Error de conexión'
+      }
     }
   } finally {
     loading.value = false

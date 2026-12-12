@@ -10,7 +10,8 @@
         <span class="text-xs font-bold px-2 py-1 rounded-full" :class="estadoClase">
           {{ orden.estado.toUpperCase() }}
         </span>
-        <span v-if="orden.estado_cobro === 'pendiente_recibir'"
+        <!-- Una cancelada conserva pendiente_recibir, pero ya no hay cobro que esperar. -->
+        <span v-if="orden.estado_cobro === 'pendiente_recibir' && orden.estado !== 'cancelado'"
           class="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700">
           💵 cobro pendiente
         </span>
