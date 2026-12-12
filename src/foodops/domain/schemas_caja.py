@@ -72,6 +72,18 @@ class ArqueoLinea(BaseModel):
         return self
 
 
+class RevisionCierreRequest(BaseModel):
+    """Revisión de gerencia de un cierre (migración 021). La observación es
+    opcional."""
+    observacion: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("observacion")
+    @classmethod
+    def _limpiar(cls, v):
+        v = (v or "").strip()
+        return v or None
+
+
 class CajaDiariaCerrarRequest(BaseModel):
     """Cierre con arqueo por denominación (migración 020) o, para clientes
     anteriores, solo con el monto contado. Con arqueo, efectivo_contado es

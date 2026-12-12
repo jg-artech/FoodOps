@@ -43,6 +43,10 @@ class CajaDiaria(Base):
     # (foto fija para el reporte) y nota opcional de quien cierra.
     cierre_detalle = Column(JSON, nullable=True)
     observacion_cierre = Column(Text, nullable=True)
+    # Migración 021: revisión de gerencia (gerente general o admin). La nota
+    # va en observacion_gerente.
+    revisada_por = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    revisada_at = Column(DateTime, nullable=True)
 
     __table_args__ = (UniqueConstraint("punto_id", "fecha", name="uq_cajas_punto_fecha"),)
 

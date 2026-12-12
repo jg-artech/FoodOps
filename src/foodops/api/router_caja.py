@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -62,8 +63,10 @@ from foodops.domain.schemas_caja import (
     ItemInventarioCreate,
     ItemInventarioUpdate,
     ItemsInventarioOrdenRequest,
+    RevisionCierreRequest,
     TransaccionPedidoCreate,
 )
+from foodops.domain.excel_cierres import libro_historial, libro_reporte_cierre
 from foodops.utils.timeutils import hoy_local, local_day_bounds
 
 logger = logging.getLogger(__name__)
@@ -145,6 +148,8 @@ def _caja_dict(caja: CajaDiaria) -> dict:
         "cerrada_por": caja.cerrada_por,
         "observacion_gerente": caja.observacion_gerente,
         "observacion_cierre": caja.observacion_cierre,
+        "revisada_por": caja.revisada_por,
+        "revisada_at": str(caja.revisada_at) if caja.revisada_at else None,
         "created_at": str(caja.created_at),
         "cerrada_at": str(caja.cerrada_at) if caja.cerrada_at else None,
     }
@@ -1681,6 +1686,169 @@ def completar_transaccion_pedido(
 _ACCIONES_CANCELACION = ("ORDEN_CANCELADA", "ORDEN_CANCELADA_DESDE_COCINA")
 
 
+def _caja_cerrada_accesible(session, caja_id: int, current_user: TokenData):
+    """Caja cerrada de la empresa del usuario y de una tienda que puede ver.
+    404 si no existe o es de otra empresa, 403 si es de otra tienda (rol de
+    tienda), 409 si sigue abierta."""
+    caja = session.get(CajaDiaria, caja_id)
+    if caja is None:
+        raise HTTPException(status_code=404, detail="Caja no encontrada")
+    exigir_acceso_a_punto(current_user, caja.punto_id)
+    punto = session.get(PuntoVenta, caja.punto_id)
+    if punto is None or punto.empresa_id != current_user.empresa_id:
+        raise HTTPException(status_code=404, detail="Caja no encontrada")
+    if caja.estado != "cerrada":
+        raise HTTPException(status_code=409, detail="La caja sigue abierta: el reporte se genera al cerrarla")
+    return caja, punto
+
+
+def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
+    """Reporte completo de una caja cerrada (ver reporte_de_cierre). Lo usan
+    la pantalla y la exportación a Excel."""
+    detalle = caja.cierre_detalle
+    reconstruido = detalle is None
+    if reconstruido:
+        detalle = _desglose_cierre(session, caja)
+
+    arqueo = session.execute(
+        select(ArqueoCaja).where(ArqueoCaja.caja_id == caja.id)
+        .order_by(ArqueoCaja.tipo, ArqueoCaja.denominacion.desc())
+    ).scalars().all()
+    arqueo_lineas = [
+        {
+            "tipo": a.tipo,
+            "denominacion": _q2(a.denominacion),
+            "cantidad": a.cantidad,
+            "subtotal": _q2(Decimal(str(a.denominacion)) * a.cantidad),
+        }
+        for a in arqueo
+    ]
+
+    # Ventas de la caja: órdenes creadas desde el cierre de la caja
+    # anterior hasta este cierre, con cualquier método de pago. Solo el
+    # efectivo entra al cuadre (por sus entregas).
+    desde, hasta = _periodo_ventas_cierre(session, caja)
+    ordenes_dia = session.execute(
+        select(Orden).where(
+            Orden.punto_id == caja.punto_id,
+            Orden.created_at >= desde,
+            Orden.created_at <= hasta,
+            Orden.estado != OrdenEstado.CANCELADO,
+        ).order_by(Orden.created_at, Orden.id)
+    ).scalars().all()
+    por_metodo: dict = {}
+    otros_metodos = []
+    for o in ordenes_dia:
+        metodo = o.metodo_pago.value if o.metodo_pago else "sin_metodo"
+        m = por_metodo.setdefault(metodo, {"metodo": metodo, "ordenes": 0, "total": Decimal("0")})
+        m["ordenes"] += 1
+        m["total"] += Decimal(str(o.total))
+        if metodo != "efectivo":
+            otros_metodos.append({
+                "orden_id": o.id, "numero_orden": o.numero_orden, "cliente_nombre": o.cliente_nombre,
+                "metodo": metodo, "total": _q2(o.total), "estado_cobro": o.estado_cobro,
+                "created_at": o.created_at.isoformat() if o.created_at else None,
+            })
+
+    # Inventario de apertura y de cierre de esta caja.
+    inventarios = {
+        inv.momento: inv
+        for inv in session.execute(
+            select(InventarioDiario).where(InventarioDiario.caja_id == caja.id)
+        ).scalars()
+    }
+    cantidades = {}
+    for momento, inv in inventarios.items():
+        for d in session.execute(
+            select(InventarioDetalle).where(InventarioDetalle.inventario_id == inv.id)
+        ).scalars():
+            cantidades.setdefault(d.item_id, {})[momento] = _q2(d.cantidad)
+    items = session.execute(
+        select(ItemInventario).where(ItemInventario.id.in_(list(cantidades)))
+        .order_by(ItemInventario.tipo, ItemInventario.orden_conteo)
+    ).scalars().all() if cantidades else []
+
+    cancelaciones = session.execute(
+        select(AuditLog).where(
+            AuditLog.punto_id == caja.punto_id,
+            AuditLog.accion.in_(_ACCIONES_CANCELACION),
+            AuditLog.created_at >= caja.created_at,
+            AuditLog.created_at <= caja.cerrada_at,
+        ).order_by(AuditLog.created_at)
+    ).scalars().all()
+
+    nombres = _nombres_usuarios(
+        session,
+        [caja.abierta_por, caja.cerrada_por, caja.revisada_por]
+        + [inv.registrado_por for inv in inventarios.values()]
+        + [a.usuario_id for a in cancelaciones],
+    )
+
+    def inventario_dict(momento):
+        inv = inventarios.get(momento)
+        if inv is None:
+            return None
+        return {
+            "completado": bool(inv.completado),
+            "registrado_por": nombres.get(inv.registrado_por),
+            "created_at": inv.created_at.isoformat() if inv.created_at else None,
+        }
+
+    return {
+        "caja": {
+            **_caja_dict(caja),
+            "punto_nombre": punto.nombre,
+            "abierta_por_nombre": nombres.get(caja.abierta_por),
+            "cerrada_por_nombre": nombres.get(caja.cerrada_por),
+            "revisada_por_nombre": nombres.get(caja.revisada_por),
+        },
+        "reconstruido": reconstruido,
+        "cuadre": detalle,
+        "arqueo": {
+            "lineas": arqueo_lineas,
+            "total": _q2(sum((Decimal(str(x["subtotal"])) for x in arqueo_lineas), Decimal("0"))),
+        } if arqueo_lineas else None,
+        "ventas": {
+            "desde": desde.isoformat(),
+            "hasta": hasta.isoformat(),
+            "por_metodo": [
+                {"metodo": m["metodo"], "ordenes": m["ordenes"], "total": _q2(m["total"])}
+                for m in sorted(por_metodo.values(), key=lambda m: m["metodo"])
+            ],
+            "total": _q2(sum((m["total"] for m in por_metodo.values()), Decimal("0"))),
+            "otros_metodos": otros_metodos,
+            "por_producto": _ventas_por_producto(session, ordenes_dia),
+        },
+        "inventario": {
+            "apertura": inventario_dict("apertura"),
+            "cierre": inventario_dict("cierre"),
+            "items": [
+                {
+                    "item_id": i.id,
+                    "nombre": i.nombre,
+                    "tipo": i.tipo,
+                    "unidad": i.unidad,
+                    "apertura": cantidades[i.id].get("apertura"),
+                    "cierre": cantidades[i.id].get("cierre"),
+                }
+                for i in items
+            ],
+            "consumo": _calcular_consumo(session, caja.punto_id, caja.fecha),
+        },
+        "cancelaciones": [
+            {
+                "orden_id": int(a.entidad_id) if a.entidad_id and a.entidad_id.isdigit() else None,
+                "numero_orden": (a.detalle or {}).get("numero_orden"),
+                "motivo": (a.detalle or {}).get("motivo"),
+                "origen": "cocina" if a.accion == "ORDEN_CANCELADA_DESDE_COCINA" else "ordenes",
+                "cancelada_por": nombres.get(a.usuario_id),
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in cancelaciones
+        ],
+    }
+
+
 @router.get("/caja/cierres/{caja_id}/reporte")
 def reporte_de_cierre(
     caja_id: int,
@@ -1689,7 +1857,7 @@ def reporte_de_cierre(
     """Reporte completo de un cierre (migración 020): cuadre paso a paso,
     arqueo, ventas que forman el efectivo, gastos, fondos de repartidor,
     ventas de la caja por método y por producto del menú, inventario de
-    apertura y cierre, y cancelaciones.
+    apertura y cierre, cancelaciones y revisión de gerencia.
 
     Responsable: solo su tienda. Gerente general y admin: cualquier tienda
     de su empresa. Solo cajas cerradas (409 con la caja abierta). Las cajas
@@ -1697,156 +1865,194 @@ def reporte_de_cierre(
     datos actuales y se marca reconstruido = true."""
     session = Session()
     try:
-        caja = session.get(CajaDiaria, caja_id)
-        if caja is None:
-            raise HTTPException(status_code=404, detail="Caja no encontrada")
-        exigir_acceso_a_punto(current_user, caja.punto_id)
-        punto = session.get(PuntoVenta, caja.punto_id)
-        if punto is None or punto.empresa_id != current_user.empresa_id:
-            raise HTTPException(status_code=404, detail="Caja no encontrada")
-        if caja.estado != "cerrada":
-            raise HTTPException(status_code=409, detail="La caja sigue abierta: el reporte se genera al cerrarla")
+        caja, punto = _caja_cerrada_accesible(session, caja_id, current_user)
+        return _armar_reporte(session, caja, punto)
+    finally:
+        session.close()
 
-        detalle = caja.cierre_detalle
-        reconstruido = detalle is None
-        if reconstruido:
-            detalle = _desglose_cierre(session, caja)
 
-        arqueo = session.execute(
-            select(ArqueoCaja).where(ArqueoCaja.caja_id == caja.id)
-            .order_by(ArqueoCaja.tipo, ArqueoCaja.denominacion.desc())
-        ).scalars().all()
-        arqueo_lineas = [
-            {
-                "tipo": a.tipo,
-                "denominacion": _q2(a.denominacion),
-                "cantidad": a.cantidad,
-                "subtotal": _q2(Decimal(str(a.denominacion)) * a.cantidad),
-            }
-            for a in arqueo
-        ]
+_MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_MAX_DIAS_HISTORIAL = 366
 
-        # Ventas de la caja: órdenes creadas desde el cierre de la caja
-        # anterior hasta este cierre, con cualquier método de pago. Solo el
-        # efectivo entra al cuadre (por sus entregas).
-        desde, hasta = _periodo_ventas_cierre(session, caja)
-        ordenes_dia = session.execute(
-            select(Orden).where(
-                Orden.punto_id == caja.punto_id,
-                Orden.created_at >= desde,
-                Orden.created_at <= hasta,
-                Orden.estado != OrdenEstado.CANCELADO,
-            ).order_by(Orden.created_at, Orden.id)
-        ).scalars().all()
-        por_metodo: dict = {}
-        otros_metodos = []
-        for o in ordenes_dia:
-            metodo = o.metodo_pago.value if o.metodo_pago else "sin_metodo"
-            m = por_metodo.setdefault(metodo, {"metodo": metodo, "ordenes": 0, "total": Decimal("0")})
-            m["ordenes"] += 1
-            m["total"] += Decimal(str(o.total))
-            if metodo != "efectivo":
-                otros_metodos.append({
-                    "orden_id": o.id, "numero_orden": o.numero_orden, "cliente_nombre": o.cliente_nombre,
-                    "metodo": metodo, "total": _q2(o.total), "estado_cobro": o.estado_cobro,
-                    "created_at": o.created_at.isoformat() if o.created_at else None,
-                })
 
-        # Inventario de apertura y de cierre de esta caja.
-        inventarios = {
-            inv.momento: inv
-            for inv in session.execute(
-                select(InventarioDiario).where(InventarioDiario.caja_id == caja.id)
-            ).scalars()
-        }
-        cantidades = {}
-        for momento, inv in inventarios.items():
-            for d in session.execute(
-                select(InventarioDetalle).where(InventarioDetalle.inventario_id == inv.id)
-            ).scalars():
-                cantidades.setdefault(d.item_id, {})[momento] = _q2(d.cantidad)
-        items = session.execute(
-            select(ItemInventario).where(ItemInventario.id.in_(list(cantidades)))
-            .order_by(ItemInventario.tipo, ItemInventario.orden_conteo)
-        ).scalars().all() if cantidades else []
+def _excel(contenido: bytes, nombre: str) -> Response:
+    return Response(
+        content=contenido,
+        media_type=_MIME_XLSX,
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
 
-        cancelaciones = session.execute(
-            select(AuditLog).where(
-                AuditLog.punto_id == caja.punto_id,
-                AuditLog.accion.in_(_ACCIONES_CANCELACION),
-                AuditLog.created_at >= caja.created_at,
-                AuditLog.created_at <= caja.cerrada_at,
-            ).order_by(AuditLog.created_at)
-        ).scalars().all()
 
-        nombres = _nombres_usuarios(
-            session,
-            [caja.abierta_por, caja.cerrada_por]
-            + [inv.registrado_por for inv in inventarios.values()]
-            + [a.usuario_id for a in cancelaciones],
+def _historial_cierres(session, current_user, punto_id, desde, hasta, revision):
+    """Cajas cerradas de la empresa en el rango de fechas de caja. Rol de
+    tienda: solo la suya. revision: todas, pendientes o revisadas."""
+    efectivo = _resolve_punto_id(current_user, punto_id, permitir_todas=True)
+    hasta = hasta or hoy_local()
+    desde = desde or (hasta - timedelta(days=30))
+    if desde > hasta:
+        raise HTTPException(status_code=422, detail="La fecha inicial es posterior a la final")
+    if (hasta - desde).days > _MAX_DIAS_HISTORIAL:
+        raise HTTPException(status_code=422, detail=f"El rango máximo es de {_MAX_DIAS_HISTORIAL} días")
+
+    q = (
+        select(CajaDiaria, PuntoVenta)
+        .join(PuntoVenta, PuntoVenta.id == CajaDiaria.punto_id)
+        .where(
+            PuntoVenta.empresa_id == current_user.empresa_id,
+            CajaDiaria.estado == "cerrada",
+            CajaDiaria.fecha >= desde,
+            CajaDiaria.fecha <= hasta,
         )
+        .order_by(CajaDiaria.fecha.desc(), PuntoVenta.nombre, CajaDiaria.id.desc())
+    )
+    if efectivo is not None:
+        q = q.where(CajaDiaria.punto_id == efectivo)
+    if revision == "pendientes":
+        q = q.where(CajaDiaria.revisada_at.is_(None))
+    elif revision == "revisadas":
+        q = q.where(CajaDiaria.revisada_at.is_not(None))
+    filas = session.execute(q).all()
 
-        def inventario_dict(momento):
-            inv = inventarios.get(momento)
-            if inv is None:
-                return None
-            return {
-                "completado": bool(inv.completado),
-                "registrado_por": nombres.get(inv.registrado_por),
-                "created_at": inv.created_at.isoformat() if inv.created_at else None,
-            }
+    ids = [c.id for c, _ in filas]
+    con_arqueo = set(session.execute(
+        select(ArqueoCaja.caja_id).where(ArqueoCaja.caja_id.in_(ids)).distinct()
+    ).scalars()) if ids else set()
+    nombres = _nombres_usuarios(session, [u for c, _ in filas for u in (c.cerrada_por, c.revisada_por)])
 
+    cierres = []
+    for c, p in filas:
+        descuadre = Decimal(str(c.descuadre)) if c.descuadre is not None else None
+        cierres.append({
+            "id": c.id,
+            "punto_id": c.punto_id,
+            "punto_nombre": p.nombre,
+            "fecha": str(c.fecha),
+            "abierta_at": c.created_at.isoformat() if c.created_at else None,
+            "cerrada_at": c.cerrada_at.isoformat() if c.cerrada_at else None,
+            "cerrada_por_nombre": nombres.get(c.cerrada_por),
+            "fondo_inicial": _q2(c.fondo_inicial),
+            "efectivo_esperado": _q2(c.efectivo_esperado) if c.efectivo_esperado is not None else None,
+            "efectivo_contado": _q2(c.efectivo_contado) if c.efectivo_contado is not None else None,
+            "descuadre": _q2(descuadre) if descuadre is not None else None,
+            "fuera_de_margen": descuadre is not None and abs(descuadre) > _UMBRAL_DESCUADRE,
+            "con_arqueo": c.id in con_arqueo,
+            "observacion_cierre": c.observacion_cierre,
+            "revisada": c.revisada_at is not None,
+            "revisada_por_nombre": nombres.get(c.revisada_por),
+            "revisada_at": c.revisada_at.isoformat() if c.revisada_at else None,
+            "observacion_gerente": c.observacion_gerente,
+        })
+
+    def suma(clave):
+        return _q2(sum((Decimal(str(x[clave])) for x in cierres if x[clave] is not None), Decimal("0")))
+
+    resumen = {
+        "cierres": len(cierres),
+        "total_esperado": suma("efectivo_esperado"),
+        "total_contado": suma("efectivo_contado"),
+        "total_descuadre": suma("descuadre"),
+        "fuera_de_margen": sum(1 for x in cierres if x["fuera_de_margen"]),
+        "sin_revisar": sum(1 for x in cierres if not x["revisada"]),
+    }
+    tienda = session.get(PuntoVenta, efectivo).nombre if efectivo is not None else "Todas las tiendas"
+    filtros = {"punto_id": efectivo, "tienda": tienda, "desde": str(desde), "hasta": str(hasta),
+               "revision": revision}
+    return cierres, resumen, filtros
+
+
+_REVISION = Query(default="todas", pattern="^(todas|pendientes|revisadas)$")
+
+
+@router.get("/caja/cierres")
+def historial_de_cierres(
+    punto_id: Optional[int] = Query(default=None),
+    desde: Optional[date] = Query(default=None),
+    hasta: Optional[date] = Query(default=None),
+    revision: str = _REVISION,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)),
+):
+    """Historial de cierres por fecha de caja (por defecto, los últimos 30
+    días; máximo 366). Responsable: su tienda. Gerente general y admin: todas
+    las tiendas o la que elijan. Con resumen de totales y cierres sin revisar."""
+    session = Session()
+    try:
+        cierres, resumen, filtros = _historial_cierres(session, current_user, punto_id, desde, hasta, revision)
+        return {"filtros": filtros, "resumen": resumen, "cierres": cierres}
+    finally:
+        session.close()
+
+
+@router.get("/caja/cierres/excel")
+def historial_de_cierres_excel(
+    punto_id: Optional[int] = Query(default=None),
+    desde: Optional[date] = Query(default=None),
+    hasta: Optional[date] = Query(default=None),
+    revision: str = _REVISION,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)),
+):
+    """El historial de cierres con los mismos filtros, en Excel."""
+    session = Session()
+    try:
+        cierres, resumen, f = _historial_cierres(session, current_user, punto_id, desde, hasta, revision)
+        texto = f"{f['tienda']} · cajas del {f['desde']} al {f['hasta']}"
+        if revision != "todas":
+            texto += f" · {revision}"
+        return _excel(libro_historial(cierres, resumen, texto), f"cierres_{f['desde']}_{f['hasta']}.xlsx")
+    finally:
+        session.close()
+
+
+@router.get("/caja/cierres/{caja_id}/reporte/excel")
+def reporte_de_cierre_excel(
+    caja_id: int,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)),
+):
+    """El reporte de un cierre en Excel, una hoja por sección. Mismos
+    permisos que el reporte."""
+    session = Session()
+    try:
+        caja, punto = _caja_cerrada_accesible(session, caja_id, current_user)
+        rep = _armar_reporte(session, caja, punto)
+        return _excel(libro_reporte_cierre(rep), f"cierre_{caja.punto_id}_{caja.fecha}_{caja.id}.xlsx")
+    finally:
+        session.close()
+
+
+@router.put("/caja/cierres/{caja_id}/revision")
+def revisar_cierre(
+    caja_id: int,
+    body: RevisionCierreRequest,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_GERENCIA)),
+):
+    """Gerente general o admin marca un cierre como revisado, con una nota
+    opcional (migración 021). Se puede volver a guardar para cambiar la nota:
+    queda quién y cuándo revisó por última vez, y cada cambio en auditoría
+    con antes y después."""
+    session = Session()
+    try:
+        caja, _ = _caja_cerrada_accesible(session, caja_id, current_user)
+        antes = {
+            "revisada_por": caja.revisada_por,
+            "revisada_at": caja.revisada_at.isoformat() if caja.revisada_at else None,
+            "observacion": caja.observacion_gerente,
+        }
+        caja.revisada_por = current_user.user_id
+        caja.revisada_at = datetime.utcnow()
+        caja.observacion_gerente = body.observacion
+        registrar_auditoria(
+            session,
+            accion="CIERRE_REVISADO",
+            entidad="caja_diaria",
+            entidad_id=caja.id,
+            usuario_id=current_user.user_id,
+            punto_id=caja.punto_id,
+            detalle={"antes": antes, "despues": {"observacion": body.observacion}},
+        )
+        session.commit()
+        nombres = _nombres_usuarios(session, [caja.revisada_por])
         return {
-            "caja": {
-                **_caja_dict(caja),
-                "punto_nombre": punto.nombre,
-                "abierta_por_nombre": nombres.get(caja.abierta_por),
-                "cerrada_por_nombre": nombres.get(caja.cerrada_por),
-            },
-            "reconstruido": reconstruido,
-            "cuadre": detalle,
-            "arqueo": {
-                "lineas": arqueo_lineas,
-                "total": _q2(sum((Decimal(str(x["subtotal"])) for x in arqueo_lineas), Decimal("0"))),
-            } if arqueo_lineas else None,
-            "ventas": {
-                "desde": desde.isoformat(),
-                "hasta": hasta.isoformat(),
-                "por_metodo": [
-                    {"metodo": m["metodo"], "ordenes": m["ordenes"], "total": _q2(m["total"])}
-                    for m in sorted(por_metodo.values(), key=lambda m: m["metodo"])
-                ],
-                "total": _q2(sum((m["total"] for m in por_metodo.values()), Decimal("0"))),
-                "otros_metodos": otros_metodos,
-                "por_producto": _ventas_por_producto(session, ordenes_dia),
-            },
-            "inventario": {
-                "apertura": inventario_dict("apertura"),
-                "cierre": inventario_dict("cierre"),
-                "items": [
-                    {
-                        "item_id": i.id,
-                        "nombre": i.nombre,
-                        "tipo": i.tipo,
-                        "unidad": i.unidad,
-                        "apertura": cantidades[i.id].get("apertura"),
-                        "cierre": cantidades[i.id].get("cierre"),
-                    }
-                    for i in items
-                ],
-                "consumo": _calcular_consumo(session, caja.punto_id, caja.fecha),
-            },
-            "cancelaciones": [
-                {
-                    "orden_id": int(a.entidad_id) if a.entidad_id and a.entidad_id.isdigit() else None,
-                    "numero_orden": (a.detalle or {}).get("numero_orden"),
-                    "motivo": (a.detalle or {}).get("motivo"),
-                    "origen": "cocina" if a.accion == "ORDEN_CANCELADA_DESDE_COCINA" else "ordenes",
-                    "cancelada_por": nombres.get(a.usuario_id),
-                    "created_at": a.created_at.isoformat() if a.created_at else None,
-                }
-                for a in cancelaciones
-            ],
+            **_caja_dict(caja),
+            "revisada_por_nombre": nombres.get(caja.revisada_por),
         }
     finally:
         session.close()

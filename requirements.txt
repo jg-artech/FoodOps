@@ -28,6 +28,8 @@ email-validator==2.1.0
 httpx==0.25.2
 python-dateutil==2.8.2
 pytz==2023.3
+# Exportación del reporte e historial de cierres a Excel.
+openpyxl==3.1.2
 
 # Development
 pytest==7.4.3
