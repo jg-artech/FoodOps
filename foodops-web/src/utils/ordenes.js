@@ -11,9 +11,9 @@ import api from '@/services/api'
 
 const CACHE_PREFIX = 'foodops_ordenes'
 
-function cacheKey() {
+function cacheKey(periodo) {
   const puntoActivo = localStorage.getItem('punto_activo')
-  return `${CACHE_PREFIX}_${puntoActivo || 'todas'}`
+  return `${CACHE_PREFIX}_${puntoActivo || 'todas'}${periodo ? `_${periodo}` : ''}`
 }
 
 // Para actualizar la caché del filtro actual tras una acción local (ej. una
@@ -25,10 +25,12 @@ export function guardarOrdenesEnCache(ordenes) {
 // Devuelve { ordenes, deCache }. deCache=true cuando la petición real falló
 // (sin conexión u otro error) y se sirvió la última copia guardada de ESTE
 // mismo filtro - nunca de otro.
-export async function fetchOrdenesConCache() {
-  const key = cacheKey()
+// periodo: 'hoy' para solo las de hoy (hora de Guatemala). Sin periodo, el
+// backend no filtra por fecha y devuelve todas las órdenes de la tienda.
+export async function fetchOrdenesConCache({ periodo } = {}) {
+  const key = cacheKey(periodo)
   try {
-    const { data } = await api.get('/api/ordenes/')
+    const { data } = await api.get('/api/ordenes/', { params: periodo ? { periodo } : {} })
     localStorage.setItem(key, JSON.stringify(data))
     return { ordenes: data, deCache: false }
   } catch (e) {

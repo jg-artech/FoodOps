@@ -19,21 +19,24 @@
 
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
       <div class="bg-white rounded-xl border border-gray-200 p-5 shadow-sm text-center">
-        <p class="text-3xl font-bold text-orange-500">{{ ordenes.length }}</p>
-        <p class="text-gray-500 text-sm mt-1">Órdenes hoy</p>
+        <p class="text-3xl font-bold text-orange-500">{{ ordenesValidas.length }}</p>
+        <p class="text-gray-500 text-sm mt-1">Órdenes de hoy</p>
+        <p v-if="canceladas" class="text-xs text-gray-400">{{ canceladas }} cancelada(s), no cuentan</p>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5 shadow-sm text-center">
         <p class="text-3xl font-bold text-green-500">{{ ordenesActivas }}</p>
-        <p class="text-gray-500 text-sm mt-1">En preparación</p>
+        <p class="text-gray-500 text-sm mt-1">En cocina ahora</p>
+        <p class="text-xs text-gray-400">pendientes o preparándose</p>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5 shadow-sm text-center">
         <p class="text-3xl font-bold text-gray-700">{{ formatQ(totalVentas) }}</p>
-        <p class="text-gray-500 text-sm mt-1">Total ventas</p>
+        <p class="text-gray-500 text-sm mt-1">Ventas de hoy</p>
+        <p class="text-xs text-gray-400">todos los métodos de pago</p>
       </div>
     </div>
 
     <div class="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
-      <h2 class="font-semibold text-gray-700 mb-4">Órdenes recientes</h2>
+      <h2 class="font-semibold text-gray-700 mb-4">Últimas órdenes de hoy</h2>
       <OrdenList :ordenes="ordenes.slice(0, 5)" :loading="loading" />
     </div>
   </div>
@@ -52,16 +55,20 @@ const loading = ref(false)
 const isOffline = ref(!navigator.onLine)
 const mostrandoCache = ref(false)
 
+// Solo las órdenes de hoy (periodo=hoy). Las canceladas no cuentan como
+// venta ni como orden.
+const ordenesValidas = computed(() => ordenes.value.filter(o => o.estado !== 'cancelado'))
+const canceladas = computed(() => ordenes.value.length - ordenesValidas.value.length)
 const ordenesActivas = computed(() =>
-  ordenes.value.filter(o => ['pendiente', 'preparando'].includes(o.estado)).length
+  ordenesValidas.value.filter(o => ['pendiente', 'preparando'].includes(o.estado)).length
 )
 const totalVentas = computed(() =>
-  ordenes.value.reduce((acc, o) => acc + o.total, 0)
+  ordenesValidas.value.reduce((acc, o) => acc + (Number(o.total) || 0), 0)
 )
 
 async function fetchOrdenes() {
   loading.value = true
-  const { ordenes: data, deCache } = await fetchOrdenesConCache()
+  const { ordenes: data, deCache } = await fetchOrdenesConCache({ periodo: 'hoy' })
   ordenes.value = data
   mostrandoCache.value = deCache
   loading.value = false
