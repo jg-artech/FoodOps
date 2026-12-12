@@ -123,7 +123,9 @@ async function cargar() {
       const { data: pendientes } = await api.get('/api/ordenes/', {
         params: { estado_cobro: 'pendiente_recibir' },
       })
-      cobrosPendientes.value = pendientes.length
+      // Las canceladas conservan estado_cobro = pendiente_recibir, pero el
+      // backend no las cuenta para el cierre: aquí tampoco.
+      cobrosPendientes.value = pendientes.filter((o) => o.estado !== 'cancelado').length
     }
   } finally {
     loading.value = false
