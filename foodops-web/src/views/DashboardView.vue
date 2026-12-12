@@ -10,7 +10,7 @@
         <p class="text-gray-500 text-sm mt-0.5">Bienvenido, <strong>{{ auth.user?.username }}</strong></p>
       </div>
       <RouterLink
-        to="/ordenes"
+        to="/pos/nueva-orden"
         class="bg-orange-500 hover:bg-orange-600 text-white font-semibold px-4 py-2 rounded-lg text-sm transition"
       >
         Nueva Orden

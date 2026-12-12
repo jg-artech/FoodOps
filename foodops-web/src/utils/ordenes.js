@@ -18,8 +18,8 @@ function cacheKey(periodo) {
 
 // Para actualizar la caché del filtro actual tras una acción local (ej. una
 // orden recién creada), sin tener que volver a pedirle todo al backend.
-export function guardarOrdenesEnCache(ordenes) {
-  localStorage.setItem(cacheKey(), JSON.stringify(ordenes))
+export function guardarOrdenesEnCache(ordenes, { periodo } = {}) {
+  localStorage.setItem(cacheKey(periodo), JSON.stringify(ordenes))
 }
 
 // Devuelve { ordenes, deCache }. deCache=true cuando la petición real falló
