@@ -39,8 +39,32 @@ class CajaDiaria(Base):
     observacion_gerente = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     cerrada_at = Column(DateTime, nullable=True)
+    # Migración 020: desglose del esperado tal como se calculó al cerrar
+    # (foto fija para el reporte) y nota opcional de quien cierra.
+    cierre_detalle = Column(JSON, nullable=True)
+    observacion_cierre = Column(Text, nullable=True)
 
     __table_args__ = (UniqueConstraint("punto_id", "fecha", name="uq_cajas_punto_fecha"),)
+
+
+class ArqueoCaja(Base):
+    """Billetes y monedas contados al cerrar la caja (migración 020): una
+    fila por denominación con cantidad > 0. Su suma es efectivo_contado."""
+
+    __tablename__ = "arqueos_caja"
+
+    id = Column(Integer, primary_key=True)
+    caja_id = Column(Integer, ForeignKey("cajas_diarias.id"), nullable=False, index=True)
+    tipo = Column(String(10), nullable=False)
+    denominacion = Column(Numeric(10, 2), nullable=False)
+    cantidad = Column(Integer, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("tipo IN ('billete', 'moneda')", name="ck_arqueos_caja_tipo"),
+        CheckConstraint("denominacion > 0", name="ck_arqueos_caja_denominacion"),
+        CheckConstraint("cantidad > 0", name="ck_arqueos_caja_cantidad"),
+        UniqueConstraint("caja_id", "tipo", "denominacion", name="uq_arqueos_caja_denominacion"),
+    )
 
 
 class Gasto(Base):

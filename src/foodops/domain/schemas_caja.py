@@ -48,8 +48,59 @@ class CajaDiariaCreate(BaseModel):
     fondo_inicial: Monto
 
 
+# Billetes y monedas de quetzal que se cuentan en el arqueo (migración 020).
+# El Q1 existe como billete y como moneda: se cuentan por separado.
+DENOMINACIONES_ARQUEO = {
+    "billete": tuple(Decimal(v) for v in ("200", "100", "50", "20", "10", "5", "1")),
+    "moneda": tuple(Decimal(v) for v in ("1", "0.50", "0.25", "0.10", "0.05", "0.01")),
+}
+
+
+class ArqueoLinea(BaseModel):
+    tipo: Literal["billete", "moneda"]
+    denominacion: Decimal = Field(gt=Decimal("0"), max_digits=10, decimal_places=2)
+    cantidad: int = Field(ge=0, le=100000)
+
+    @model_validator(mode="after")
+    def _denominacion_valida(self):
+        if self.denominacion not in DENOMINACIONES_ARQUEO[self.tipo]:
+            raise PydanticCustomError(
+                "denominacion_invalida",
+                "No existe {tipo} de Q{denominacion}",
+                {"tipo": self.tipo, "denominacion": str(self.denominacion)},
+            )
+        return self
+
+
 class CajaDiariaCerrarRequest(BaseModel):
-    efectivo_contado: Monto
+    """Cierre con arqueo por denominación (migración 020) o, para clientes
+    anteriores, solo con el monto contado. Con arqueo, efectivo_contado es
+    su suma: si también viene, tiene que coincidir."""
+
+    efectivo_contado: Optional[Monto] = None
+    arqueo: Optional[List[ArqueoLinea]] = Field(default=None, max_length=20)
+    observacion: Optional[str] = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _contado_y_arqueo(self):
+        if self.observacion is not None:
+            self.observacion = self.observacion.strip() or None
+        if self.arqueo is None:
+            if self.efectivo_contado is None:
+                raise PydanticCustomError("sin_conteo", "Indica el efectivo contado o el arqueo por denominación")
+            return self
+        claves = [(a.tipo, a.denominacion) for a in self.arqueo]
+        if len(claves) != len(set(claves)):
+            raise PydanticCustomError("arqueo_repetido", "Cada denominación va una sola vez en el arqueo")
+        total = sum((a.denominacion * a.cantidad for a in self.arqueo), Decimal("0"))
+        if self.efectivo_contado is not None and self.efectivo_contado != total:
+            raise PydanticCustomError(
+                "arqueo_no_cuadra",
+                "El efectivo contado (Q{contado}) no es la suma del arqueo (Q{total})",
+                {"contado": str(self.efectivo_contado), "total": str(total)},
+            )
+        self.efectivo_contado = total
+        return self
 
 
 class CajaDiariaResponse(BaseModel):

@@ -19,6 +19,8 @@ from foodops.core.auth import (
 )
 from foodops.core.config import settings
 from foodops.db.models import (
+    AuditLog,
+    Usuario,
     VUELTO_ENTREGADO,
     VUELTO_PREPARADO,
     VUELTO_PREPARADO_MANUAL,
@@ -34,6 +36,7 @@ from foodops.core.permisos_ordenes import exigir_rol_con_efectivo
 from foodops.db.models_caja import (
     ENTREGA_CONFIRMADA,
     ENTREGA_PENDIENTE,
+    ArqueoCaja,
     CajaDiaria,
     Desperdicio,
     EntregaEfectivo,
@@ -139,6 +142,7 @@ def _caja_dict(caja: CajaDiaria) -> dict:
         "abierta_por": caja.abierta_por,
         "cerrada_por": caja.cerrada_por,
         "observacion_gerente": caja.observacion_gerente,
+        "observacion_cierre": caja.observacion_cierre,
         "created_at": str(caja.created_at),
         "cerrada_at": str(caja.cerrada_at) if caja.cerrada_at else None,
     }
@@ -312,6 +316,145 @@ def _calcular_efectivo_esperado(session, caja: CajaDiaria) -> Decimal:
         - Decimal(str(fondos_pendientes))
         + Decimal(str(fondos_liquidados_hoy))
     )
+
+
+def _q2(valor) -> float:
+    return float(Decimal(str(valor or 0)).quantize(Decimal("0.01")))
+
+
+def _nombres_usuarios(session, ids) -> dict:
+    ids = {i for i in ids if i is not None}
+    if not ids:
+        return {}
+    return {
+        u.id: (u.nombre_completo or u.username)
+        for u in session.execute(select(Usuario).where(Usuario.id.in_(ids))).scalars()
+    }
+
+
+def _desglose_cierre(session, caja: CajaDiaria) -> dict:
+    """Desglose del efectivo esperado de la caja, con el detalle de cada
+    término (migración 020). Se guarda al cerrar en cajas_diarias.cierre_detalle
+    como foto fija: el reporte la lee y no recalcula.
+
+    Usa las mismas reglas que _calcular_efectivo_esperado (entregas
+    confirmadas con sus órdenes no canceladas, vuelto ya entregado, cobro por
+    orden anterior a la 019, gastos y fondos de repartidor); el resultado
+    tiene que coincidir con él.
+    """
+    day_start, day_end = _day_bounds(caja.fecha)
+
+    entregas = session.execute(
+        select(EntregaEfectivo)
+        .where(EntregaEfectivo.caja_id == caja.id, EntregaEfectivo.estado == ENTREGA_CONFIRMADA)
+        .order_by(EntregaEfectivo.confirmado_at, EntregaEfectivo.id)
+    ).scalars().all()
+    filas = session.execute(
+        select(EntregaOrden, Orden)
+        .join(Orden, Orden.id == EntregaOrden.orden_id)
+        .where(EntregaOrden.entrega_id.in_([e.id for e in entregas]), EntregaOrden.activa.is_(True))
+        .order_by(Orden.id)
+    ).all() if entregas else []
+    gastos = session.execute(
+        select(Gasto).where(Gasto.caja_id == caja.id).order_by(Gasto.created_at, Gasto.id)
+    ).scalars().all()
+    fondos = session.execute(
+        select(FondoRepartidor).where(FondoRepartidor.caja_id == caja.id).order_by(FondoRepartidor.id)
+    ).scalars().all()
+    nombres = _nombres_usuarios(
+        session,
+        [e.vendedor_id for e in entregas] + [e.cajero_id for e in entregas]
+        + [g.registrado_por for g in gastos] + [f.repartidor_id for f in fondos],
+    )
+
+    por_entrega: dict = {e.id: [] for e in entregas}
+    for eo, o in filas:
+        cancelada = o.estado == OrdenEstado.CANCELADO
+        vuelto = Decimal(str(o.vuelto_monto or 0))
+        vuelto_entregado = vuelto if (o.vuelto_estado == VUELTO_ENTREGADO and not cancelada) else Decimal("0")
+        por_entrega[eo.entrega_id].append({
+            "orden_id": o.id,
+            "numero_orden": o.numero_orden,
+            "cliente_nombre": o.cliente_nombre,
+            "total": _q2(o.total),
+            "recibido": _q2(eo.recibido),
+            "vuelto": _q2(vuelto),
+            "vuelto_entregado": _q2(vuelto_entregado),
+            "cancelada": cancelada,
+        })
+
+    detalle_entregas = []
+    recibido_total = Decimal("0")
+    vuelto_total = Decimal("0")
+    for e in entregas:
+        ordenes = por_entrega[e.id]
+        recibido = sum((Decimal(str(x["recibido"])) for x in ordenes if not x["cancelada"]), Decimal("0"))
+        vuelto = sum((Decimal(str(x["vuelto_entregado"])) for x in ordenes), Decimal("0"))
+        recibido_total += recibido
+        vuelto_total += vuelto
+        detalle_entregas.append({
+            "entrega_id": e.id,
+            "vendedor_id": e.vendedor_id,
+            "vendedor": nombres.get(e.vendedor_id),
+            "cajero": nombres.get(e.cajero_id),
+            "confirmado_at": e.confirmado_at.isoformat() if e.confirmado_at else None,
+            "monto_declarado": _q2(e.monto_declarado),
+            "recibido": _q2(recibido),
+            "vuelto_entregado": _q2(vuelto),
+            "ordenes": ordenes,
+        })
+
+    cobro_por_orden = Decimal(str(_ventas_efectivo_por_orden(session, caja)))
+    ventas_efectivo = recibido_total - vuelto_total + cobro_por_orden
+    gastos_total = sum((Decimal(str(g.monto)) for g in gastos), Decimal("0"))
+    pendientes = [f for f in fondos if f.monto_liquidado is None]
+    liquidados_hoy = [
+        f for f in fondos
+        if f.liquidado_at is not None and day_start <= f.liquidado_at < day_end and f.monto_liquidado is not None
+    ]
+    fondos_pendientes = sum((Decimal(str(f.monto_entregado)) for f in pendientes), Decimal("0"))
+    fondos_liquidados = sum((Decimal(str(f.monto_liquidado)) for f in liquidados_hoy), Decimal("0"))
+    esperado = (
+        Decimal(str(caja.fondo_inicial)) + ventas_efectivo - gastos_total - fondos_pendientes + fondos_liquidados
+    )
+
+    def fondo_dict(f):
+        return {
+            "fondo_id": f.id,
+            "repartidor": nombres.get(f.repartidor_id),
+            "monto_entregado": _q2(f.monto_entregado),
+            "monto_liquidado": _q2(f.monto_liquidado) if f.monto_liquidado is not None else None,
+            "estado": f.estado,
+            "entregado_at": f.entregado_at.isoformat() if f.entregado_at else None,
+            "liquidado_at": f.liquidado_at.isoformat() if f.liquidado_at else None,
+        }
+
+    return {
+        "version": 1,
+        "fondo_inicial": _q2(caja.fondo_inicial),
+        "entregas": detalle_entregas,
+        "recibido_entregas": _q2(recibido_total),
+        "vuelto_entregado": _q2(vuelto_total),
+        "cobro_por_orden_sin_entrega": _q2(cobro_por_orden),
+        "ventas_efectivo": _q2(ventas_efectivo),
+        "gastos": [
+            {
+                "gasto_id": g.id,
+                "categoria": g.categoria,
+                "descripcion": g.descripcion,
+                "monto": _q2(g.monto),
+                "registrado_por": nombres.get(g.registrado_por),
+                "created_at": g.created_at.isoformat() if g.created_at else None,
+            }
+            for g in gastos
+        ],
+        "total_gastos": _q2(gastos_total),
+        "fondos_pendientes": [fondo_dict(f) for f in pendientes],
+        "total_fondos_pendientes": _q2(fondos_pendientes),
+        "fondos_liquidados": [fondo_dict(f) for f in liquidados_hoy],
+        "total_fondos_liquidados": _q2(fondos_liquidados),
+        "efectivo_esperado": _q2(esperado),
+    }
 
 
 def _lookup_costo_unitario(session, punto_id: int, nombre: str) -> Optional[Decimal]:
@@ -616,12 +759,28 @@ def cerrar_caja(
         efectivo_esperado = _calcular_efectivo_esperado(session, caja)
         descuadre = body.efectivo_contado - efectivo_esperado
 
+        # Foto fija del cierre (migración 020): el reporte lee este desglose.
+        # Debe dar el mismo esperado; si no, se guarda igual y queda en el log.
+        detalle = _desglose_cierre(session, caja)
+        if Decimal(str(detalle["efectivo_esperado"])) != Decimal(str(efectivo_esperado)).quantize(Decimal("0.01")):
+            logger.error(
+                "Desglose de cierre de la caja %s no coincide: %s vs %s",
+                caja.id, detalle["efectivo_esperado"], efectivo_esperado,
+            )
+            detalle["efectivo_esperado_calculado"] = _q2(efectivo_esperado)
+
         caja.efectivo_esperado = efectivo_esperado
         caja.efectivo_contado = body.efectivo_contado
         caja.descuadre = descuadre
         caja.estado = "cerrada"
         caja.cerrada_por = current_user.user_id
         caja.cerrada_at = datetime.utcnow()
+        caja.cierre_detalle = detalle
+        caja.observacion_cierre = body.observacion
+        for linea in body.arqueo or []:
+            if linea.cantidad:
+                session.add(ArqueoCaja(caja_id=caja.id, tipo=linea.tipo,
+                                       denominacion=linea.denominacion, cantidad=linea.cantidad))
 
         registrar_auditoria(
             session,
@@ -634,6 +793,8 @@ def cerrar_caja(
                 "efectivo_esperado": float(efectivo_esperado),
                 "efectivo_contado": float(body.efectivo_contado),
                 "descuadre": float(descuadre),
+                "con_arqueo": body.arqueo is not None,
+                "observacion": body.observacion,
             },
         )
         session.commit()
@@ -1401,6 +1562,175 @@ def completar_transaccion_pedido(
 # ---------------------------------------------------------------------------
 # Reporte de cierre
 # ---------------------------------------------------------------------------
+
+
+_ACCIONES_CANCELACION = ("ORDEN_CANCELADA", "ORDEN_CANCELADA_DESDE_COCINA")
+
+
+@router.get("/caja/cierres/{caja_id}/reporte")
+def reporte_de_cierre(
+    caja_id: int,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)),
+):
+    """Reporte completo de un cierre (migración 020): cuadre paso a paso,
+    arqueo, ventas que forman el efectivo, gastos, fondos de repartidor,
+    otras ventas del día, inventario de apertura y cierre, y cancelaciones.
+
+    Responsable: solo su tienda. Gerente general y admin: cualquier tienda
+    de su empresa. Solo cajas cerradas (409 con la caja abierta). Las cajas
+    cerradas antes de la 020 no tienen foto fija: se reconstruye con los
+    datos actuales y se marca reconstruido = true."""
+    session = Session()
+    try:
+        caja = session.get(CajaDiaria, caja_id)
+        if caja is None:
+            raise HTTPException(status_code=404, detail="Caja no encontrada")
+        exigir_acceso_a_punto(current_user, caja.punto_id)
+        punto = session.get(PuntoVenta, caja.punto_id)
+        if punto is None or punto.empresa_id != current_user.empresa_id:
+            raise HTTPException(status_code=404, detail="Caja no encontrada")
+        if caja.estado != "cerrada":
+            raise HTTPException(status_code=409, detail="La caja sigue abierta: el reporte se genera al cerrarla")
+
+        detalle = caja.cierre_detalle
+        reconstruido = detalle is None
+        if reconstruido:
+            detalle = _desglose_cierre(session, caja)
+
+        arqueo = session.execute(
+            select(ArqueoCaja).where(ArqueoCaja.caja_id == caja.id)
+            .order_by(ArqueoCaja.tipo, ArqueoCaja.denominacion.desc())
+        ).scalars().all()
+        arqueo_lineas = [
+            {
+                "tipo": a.tipo,
+                "denominacion": _q2(a.denominacion),
+                "cantidad": a.cantidad,
+                "subtotal": _q2(Decimal(str(a.denominacion)) * a.cantidad),
+            }
+            for a in arqueo
+        ]
+
+        # Ventas del día de la caja (la fecha solo cuenta para el reporte de
+        # ventas; el efectivo de la caja es el de sus entregas).
+        day_start, day_end = _day_bounds(caja.fecha)
+        ordenes_dia = session.execute(
+            select(Orden).where(
+                Orden.punto_id == caja.punto_id,
+                Orden.created_at >= day_start,
+                Orden.created_at < day_end,
+                Orden.estado != OrdenEstado.CANCELADO,
+            ).order_by(Orden.created_at, Orden.id)
+        ).scalars().all()
+        por_metodo: dict = {}
+        otros_metodos = []
+        for o in ordenes_dia:
+            metodo = o.metodo_pago.value if o.metodo_pago else "sin_metodo"
+            m = por_metodo.setdefault(metodo, {"metodo": metodo, "ordenes": 0, "total": Decimal("0")})
+            m["ordenes"] += 1
+            m["total"] += Decimal(str(o.total))
+            if metodo != "efectivo":
+                otros_metodos.append({
+                    "orden_id": o.id, "numero_orden": o.numero_orden, "cliente_nombre": o.cliente_nombre,
+                    "metodo": metodo, "total": _q2(o.total), "estado_cobro": o.estado_cobro,
+                    "created_at": o.created_at.isoformat() if o.created_at else None,
+                })
+
+        # Inventario de apertura y de cierre de esta caja.
+        inventarios = {
+            inv.momento: inv
+            for inv in session.execute(
+                select(InventarioDiario).where(InventarioDiario.caja_id == caja.id)
+            ).scalars()
+        }
+        cantidades = {}
+        for momento, inv in inventarios.items():
+            for d in session.execute(
+                select(InventarioDetalle).where(InventarioDetalle.inventario_id == inv.id)
+            ).scalars():
+                cantidades.setdefault(d.item_id, {})[momento] = _q2(d.cantidad)
+        items = session.execute(
+            select(ItemInventario).where(ItemInventario.id.in_(list(cantidades)))
+            .order_by(ItemInventario.tipo, ItemInventario.orden_conteo)
+        ).scalars().all() if cantidades else []
+
+        cancelaciones = session.execute(
+            select(AuditLog).where(
+                AuditLog.punto_id == caja.punto_id,
+                AuditLog.accion.in_(_ACCIONES_CANCELACION),
+                AuditLog.created_at >= caja.created_at,
+                AuditLog.created_at <= caja.cerrada_at,
+            ).order_by(AuditLog.created_at)
+        ).scalars().all()
+
+        nombres = _nombres_usuarios(
+            session,
+            [caja.abierta_por, caja.cerrada_por]
+            + [inv.registrado_por for inv in inventarios.values()]
+            + [a.usuario_id for a in cancelaciones],
+        )
+
+        def inventario_dict(momento):
+            inv = inventarios.get(momento)
+            if inv is None:
+                return None
+            return {
+                "completado": bool(inv.completado),
+                "registrado_por": nombres.get(inv.registrado_por),
+                "created_at": inv.created_at.isoformat() if inv.created_at else None,
+            }
+
+        return {
+            "caja": {
+                **_caja_dict(caja),
+                "punto_nombre": punto.nombre,
+                "abierta_por_nombre": nombres.get(caja.abierta_por),
+                "cerrada_por_nombre": nombres.get(caja.cerrada_por),
+            },
+            "reconstruido": reconstruido,
+            "cuadre": detalle,
+            "arqueo": {
+                "lineas": arqueo_lineas,
+                "total": _q2(sum((Decimal(str(x["subtotal"])) for x in arqueo_lineas), Decimal("0"))),
+            } if arqueo_lineas else None,
+            "ventas_del_dia": {
+                "por_metodo": [
+                    {"metodo": m["metodo"], "ordenes": m["ordenes"], "total": _q2(m["total"])}
+                    for m in sorted(por_metodo.values(), key=lambda m: m["metodo"])
+                ],
+                "total": _q2(sum((m["total"] for m in por_metodo.values()), Decimal("0"))),
+                "otros_metodos": otros_metodos,
+            },
+            "inventario": {
+                "apertura": inventario_dict("apertura"),
+                "cierre": inventario_dict("cierre"),
+                "items": [
+                    {
+                        "item_id": i.id,
+                        "nombre": i.nombre,
+                        "tipo": i.tipo,
+                        "unidad": i.unidad,
+                        "apertura": cantidades[i.id].get("apertura"),
+                        "cierre": cantidades[i.id].get("cierre"),
+                    }
+                    for i in items
+                ],
+                "consumo": _calcular_consumo(session, caja.punto_id, caja.fecha),
+            },
+            "cancelaciones": [
+                {
+                    "orden_id": int(a.entidad_id) if a.entidad_id and a.entidad_id.isdigit() else None,
+                    "numero_orden": (a.detalle or {}).get("numero_orden"),
+                    "motivo": (a.detalle or {}).get("motivo"),
+                    "origen": "cocina" if a.accion == "ORDEN_CANCELADA_DESDE_COCINA" else "ordenes",
+                    "cancelada_por": nombres.get(a.usuario_id),
+                    "created_at": a.created_at.isoformat() if a.created_at else None,
+                }
+                for a in cancelaciones
+            ],
+        }
+    finally:
+        session.close()
 
 
 @router.get("/caja/reporte-cierre")
