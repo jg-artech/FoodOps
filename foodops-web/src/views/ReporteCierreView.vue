@@ -30,9 +30,14 @@
         </div>
       </section>
 
+      <div class="flex justify-end gap-4 text-sm">
+        <button type="button" @click="todas(true)" class="text-orange-600 hover:underline font-semibold">Expandir todo</button>
+        <button type="button" @click="todas(false)" class="text-gray-500 hover:underline font-semibold">Contraer todo</button>
+      </div>
+
       <!-- Cuadre paso a paso -->
-      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-3">Cómo se calculó el efectivo esperado</h2>
+      <SeccionPlegable v-model:abierta="abiertas.cuadre" titulo="Cómo se calculó el efectivo esperado"
+        :resumen="formatQ(rep.cuadre.efectivo_esperado)">
         <div v-for="f in filasCuadre" :key="f.texto" class="flex justify-between py-1"
           :class="f.total ? 'border-t mt-1 pt-2 font-bold' : ''">
           <span class="text-gray-600">{{ f.texto }}</span>
@@ -40,11 +45,11 @@
             {{ f.signo === '-' ? '-' : '' }}{{ formatQ(f.monto) }}
           </span>
         </div>
-      </section>
+      </SeccionPlegable>
 
       <!-- Arqueo -->
-      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-3">Arqueo (billetes y monedas contados)</h2>
+      <SeccionPlegable v-model:abierta="abiertas.arqueo" titulo="Arqueo (billetes y monedas contados)"
+        :resumen="rep.arqueo ? formatQ(rep.arqueo.total) : 'Sin arqueo'">
         <p v-if="!rep.arqueo" class="text-gray-400">Sin arqueo por denominación: se registró solo el total contado.</p>
         <table v-else class="w-full">
           <thead class="text-xs text-gray-400 uppercase"><tr>
@@ -62,19 +67,33 @@
             </tr>
           </tbody>
         </table>
-      </section>
+      </SeccionPlegable>
 
       <!-- Ventas que forman el efectivo -->
-      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-1">Ventas en efectivo de la caja</h2>
-        <p class="text-xs text-gray-500 mb-3">Entregas de efectivo confirmadas, con sus órdenes.</p>
+      <SeccionPlegable v-model:abierta="abiertas.ventas" titulo="Ventas en efectivo de la caja"
+        :subtitulo="`${rep.cuadre.entregas.length} entrega(s) confirmada(s), ${totalOrdenesEntregas} orden(es)`"
+        :resumen="formatQ(rep.cuadre.recibido_entregas)">
         <p v-if="!rep.cuadre.entregas.length" class="text-gray-400">No hubo entregas confirmadas.</p>
+        <div v-else class="flex justify-end gap-4 text-xs mb-1">
+          <button type="button" @click="todasEntregas(true)" class="text-orange-600 hover:underline">Ver todas las órdenes</button>
+          <button type="button" @click="todasEntregas(false)" class="text-gray-500 hover:underline">Ocultar órdenes</button>
+        </div>
         <div v-for="e in rep.cuadre.entregas" :key="e.entrega_id" class="border-t py-2">
-          <div class="flex justify-between">
-            <span class="font-semibold">{{ e.vendedor || 'Vendedor' }} → {{ e.cajero || 'Cajero' }} · {{ hora(e.confirmado_at) }}</span>
+          <button type="button" @click="entregasAbiertas[e.entrega_id] = !entregasAbiertas[e.entrega_id]"
+            class="w-full flex justify-between text-left" :aria-expanded="!!entregasAbiertas[e.entrega_id]">
+            <span class="font-semibold">
+              <span class="text-gray-400 inline-block w-4" :class="entregasAbiertas[e.entrega_id] ? 'rotate-90' : ''">▶</span>
+              {{ e.vendedor || 'Vendedor' }} → {{ e.cajero || 'Cajero' }} · {{ hora(e.confirmado_at) }}
+              <span class="text-xs font-normal text-gray-400">· {{ e.ordenes.length }} orden(es)</span>
+            </span>
             <span class="tabular-nums font-semibold">{{ formatQ(e.recibido) }}</span>
-          </div>
-          <table class="w-full text-xs mt-1">
+          </button>
+          <!-- Entregas registradas antes de la entrega por lote (019): no tienen
+               órdenes y no entran al cuadre. -->
+          <p v-if="!e.ordenes.length" class="text-xs text-gray-400 mt-1 ml-4">
+            Declarado {{ formatQ(e.monto_declarado) }}, sin órdenes: entrega anterior a la entrega por lote, no entra al cuadre.
+          </p>
+          <table v-else-if="entregasAbiertas[e.entrega_id]" class="w-full text-xs mt-1">
             <tbody>
               <tr v-for="o in e.ordenes" :key="o.orden_id" :class="o.cancelada ? 'line-through text-gray-400' : 'text-gray-600'">
                 <td class="py-0.5">{{ o.numero_orden }} · {{ o.cliente_nombre || 'Sin nombre' }}</td>
@@ -85,11 +104,11 @@
             </tbody>
           </table>
         </div>
-      </section>
+      </SeccionPlegable>
 
       <!-- Gastos -->
-      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-3">Gastos ({{ formatQ(rep.cuadre.total_gastos) }})</h2>
+      <SeccionPlegable v-model:abierta="abiertas.gastos" titulo="Gastos"
+        :subtitulo="`${rep.cuadre.gastos.length} gasto(s)`" :resumen="formatQ(rep.cuadre.total_gastos)">
         <p v-if="!rep.cuadre.gastos.length" class="text-gray-400">Sin gastos.</p>
         <table v-else class="w-full">
           <tbody>
@@ -102,21 +121,21 @@
             </tr>
           </tbody>
         </table>
-      </section>
+      </SeccionPlegable>
 
       <!-- Fondos de repartidor -->
-      <section v-if="fondos.length" class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-3">Fondos de repartidor</h2>
+      <SeccionPlegable v-if="fondos.length" v-model:abierta="abiertas.fondos" titulo="Fondos de repartidor"
+        :subtitulo="`${fondos.length} fondo(s)`">
         <div v-for="f in fondos" :key="f.fondo_id" class="flex justify-between border-t py-1">
           <span>{{ f.repartidor || 'Repartidor' }} · {{ f.monto_liquidado === null ? 'sin liquidar' : 'liquidado ' + formatQ(f.monto_liquidado) }}</span>
           <span class="tabular-nums">{{ formatQ(f.monto_entregado) }}</span>
         </div>
-      </section>
+      </SeccionPlegable>
 
       <!-- Ventas del día por método -->
-      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-1">Ventas del día ({{ formatQ(rep.ventas_del_dia.total) }})</h2>
-        <p class="text-xs text-gray-500 mb-3">Órdenes no canceladas del día de la caja, por método de pago. Solo el efectivo entra al cuadre.</p>
+      <SeccionPlegable v-model:abierta="abiertas.ventasDia" titulo="Ventas del día por método de pago"
+        subtitulo="Órdenes no canceladas del día de la caja. Solo el efectivo entra al cuadre."
+        :resumen="formatQ(rep.ventas_del_dia.total)">
         <div v-for="m in rep.ventas_del_dia.por_metodo" :key="m.metodo" class="flex justify-between border-t py-1">
           <span class="capitalize">{{ m.metodo }} · {{ m.ordenes }} orden(es)</span>
           <span class="tabular-nums">{{ formatQ(m.total) }}</span>
@@ -128,15 +147,12 @@
             <span class="tabular-nums">{{ formatQ(o.total) }}</span>
           </div>
         </details>
-      </section>
+      </SeccionPlegable>
 
       <!-- Inventario -->
-      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-1">Inventario contado</h2>
-        <p class="text-xs text-gray-500 mb-3">
-          Apertura: {{ descripcionInventario(rep.inventario.apertura) }} ·
-          Cierre: {{ descripcionInventario(rep.inventario.cierre) }}
-        </p>
+      <SeccionPlegable v-model:abierta="abiertas.inventario" titulo="Inventario contado"
+        :subtitulo="`Apertura: ${descripcionInventario(rep.inventario.apertura)} · Cierre: ${descripcionInventario(rep.inventario.cierre)}`"
+        :resumen="`${rep.inventario.items.length} item(s)`">
         <p v-if="!rep.inventario.items.length" class="text-gray-400">No hay conteos registrados en esta caja.</p>
         <table v-else class="w-full">
           <thead class="text-xs text-gray-400 uppercase"><tr>
@@ -155,27 +171,28 @@
             </tr>
           </tbody>
         </table>
-      </section>
+      </SeccionPlegable>
 
       <!-- Cancelaciones -->
-      <section class="bg-white rounded-2xl border border-gray-200 p-5 text-sm">
-        <h2 class="font-bold text-gray-800 mb-3">Órdenes canceladas durante la caja</h2>
+      <SeccionPlegable v-model:abierta="abiertas.cancelaciones" titulo="Órdenes canceladas durante la caja"
+        :resumen="`${rep.cancelaciones.length}`">
         <p v-if="!rep.cancelaciones.length" class="text-gray-400">Ninguna.</p>
         <div v-for="c in rep.cancelaciones" :key="(c.orden_id || '') + c.created_at" class="border-t py-1">
           <p class="text-gray-800">{{ c.numero_orden || 'Orden' }} · {{ c.motivo || 'sin motivo' }}</p>
           <p class="text-xs text-gray-400">Desde {{ c.origen }} · {{ c.cancelada_por || '—' }} · {{ fechaHora(c.created_at) }}</p>
         </div>
-      </section>
+      </SeccionPlegable>
     </template>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '@/services/api'
 import { formatQ } from '@/utils/moneda.js'
 import { hora } from '@/utils/entregasEfectivo.js'
+import SeccionPlegable from '@/components/SeccionPlegable.vue'
 
 const UMBRAL = 10
 
@@ -183,6 +200,23 @@ const route = useRoute()
 const rep = ref(null)
 const loading = ref(true)
 const error = ref('')
+
+// Secciones expandidas: al abrir, solo el cuadre y el arqueo. Las ventas
+// pueden ser muchas: cada entrega se expande aparte.
+const abiertas = reactive({
+  cuadre: true, arqueo: true, ventas: false, gastos: false, fondos: false,
+  ventasDia: false, inventario: false, cancelaciones: false,
+})
+const entregasAbiertas = reactive({})
+function todasEntregas(valor) {
+  for (const e of rep.value?.cuadre.entregas || []) entregasAbiertas[e.entrega_id] = valor
+}
+function todas(valor) {
+  for (const k of Object.keys(abiertas)) abiertas[k] = valor
+  todasEntregas(valor)
+}
+const totalOrdenesEntregas = computed(() =>
+  (rep.value?.cuadre.entregas || []).reduce((n, e) => n + e.ordenes.length, 0))
 
 const cuadra = computed(() => Math.abs(Number(rep.value?.caja.descuadre ?? 0)) <= UMBRAL)
 const rotuloDescuadre = computed(() => {
