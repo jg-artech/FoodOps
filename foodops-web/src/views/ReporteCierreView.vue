@@ -2,8 +2,15 @@
   <div class="max-w-3xl mx-auto px-4 py-6 space-y-4">
     <div class="flex items-center justify-between">
       <h1 class="text-2xl font-bold text-gray-800">Reporte de cierre</h1>
-      <RouterLink to="/caja" class="text-sm text-gray-500 hover:text-gray-700">← Caja</RouterLink>
+      <div class="flex items-center gap-4">
+        <button v-if="rep" type="button" @click="exportar" :disabled="exportando"
+          class="text-sm border border-green-600 text-green-700 font-semibold px-3 py-1.5 rounded-lg hover:bg-green-50 disabled:opacity-40">
+          {{ exportando ? 'Generando...' : '⬇ Excel' }}
+        </button>
+        <RouterLink to="/caja/cierres" class="text-sm text-gray-500 hover:text-gray-700">← Historial</RouterLink>
+      </div>
     </div>
+    <p v-if="errorExcel" class="text-sm text-red-600 text-right">{{ errorExcel }}</p>
 
     <div v-if="loading" class="text-center py-12 text-gray-400">Cargando...</div>
     <div v-else-if="error" class="bg-red-50 border border-red-200 rounded-2xl p-4 text-sm text-red-700">{{ error }}</div>
@@ -28,6 +35,39 @@
           <span>Esperado: <strong>{{ formatQ(rep.caja.efectivo_esperado ?? 0) }}</strong></span>
           <span>Contado: <strong>{{ formatQ(rep.caja.efectivo_contado ?? 0) }}</strong></span>
         </div>
+      </section>
+
+      <!-- Revisión de gerencia -->
+      <section class="rounded-2xl border p-5 text-sm"
+        :class="rep.caja.revisada_at ? 'bg-green-50 border-green-200' : 'bg-amber-50 border-amber-200'">
+        <p class="font-bold text-gray-800">
+          {{ rep.caja.revisada_at ? '✓ Revisado por gerencia' : 'Pendiente de revisión de gerencia' }}
+        </p>
+        <p v-if="rep.caja.revisada_at" class="text-gray-600">
+          {{ rep.caja.revisada_por_nombre || '—' }} · {{ fechaHora(rep.caja.revisada_at) }}
+        </p>
+        <p v-if="rep.caja.observacion_gerente && !editandoRevision" class="mt-1 text-gray-700">
+          <span class="font-semibold">Observación:</span> {{ rep.caja.observacion_gerente }}
+        </p>
+        <template v-if="puedeRevisar">
+          <div v-if="editandoRevision || !rep.caja.revisada_at" class="mt-3 space-y-2">
+            <textarea v-model="observacionGerente" maxlength="1000" rows="2"
+              placeholder="Observación (opcional): qué se revisó, acuerdos, faltantes descontados..."
+              class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-orange-400"></textarea>
+            <div class="flex gap-2 justify-end">
+              <button v-if="editandoRevision" type="button" @click="editandoRevision = false"
+                class="border border-gray-300 text-gray-600 font-semibold px-4 py-2 rounded-lg bg-white">Cancelar</button>
+              <button type="button" @click="guardarRevision" :disabled="guardandoRevision"
+                class="bg-green-600 hover:bg-green-700 text-white font-semibold px-4 py-2 rounded-lg disabled:opacity-40">
+                {{ guardandoRevision ? 'Guardando...' : (rep.caja.revisada_at ? 'Guardar revisión' : 'Marcar como revisado') }}
+              </button>
+            </div>
+            <p v-if="errorRevision" class="text-red-600 text-xs text-right">{{ errorRevision }}</p>
+          </div>
+          <button v-else type="button" @click="editarRevision" class="mt-2 text-orange-600 hover:underline font-semibold">
+            Editar observación
+          </button>
+        </template>
       </section>
 
       <div class="flex justify-end gap-4 text-sm">
@@ -227,6 +267,9 @@ import { useRoute } from 'vue-router'
 import api from '@/services/api'
 import { formatQ } from '@/utils/moneda.js'
 import { hora } from '@/utils/entregasEfectivo.js'
+import { descargarArchivo } from '@/utils/descargas.js'
+import { useAuthStore } from '@/store/index'
+import { ROLES_GERENCIA, tieneRol } from '@/permisos.js'
 import SeccionPlegable from '@/components/SeccionPlegable.vue'
 
 const UMBRAL = 10
@@ -235,6 +278,51 @@ const route = useRoute()
 const rep = ref(null)
 const loading = ref(true)
 const error = ref('')
+const auth = useAuthStore()
+
+// Revisión de gerencia (migración 021): solo gerente general y admin.
+const puedeRevisar = computed(() => tieneRol(auth.user, ROLES_GERENCIA))
+const editandoRevision = ref(false)
+const observacionGerente = ref('')
+const guardandoRevision = ref(false)
+const errorRevision = ref('')
+function editarRevision() {
+  observacionGerente.value = rep.value.caja.observacion_gerente || ''
+  errorRevision.value = ''
+  editandoRevision.value = true
+}
+async function guardarRevision() {
+  errorRevision.value = ''
+  guardandoRevision.value = true
+  try {
+    const { data } = await api.put(`/api/caja/cierres/${route.params.id}/revision`, {
+      observacion: observacionGerente.value.trim() || null,
+    })
+    rep.value.caja = { ...rep.value.caja, ...data }
+    editandoRevision.value = false
+    observacionGerente.value = ''
+  } catch (e) {
+    const d = e.response?.data?.detail
+    errorRevision.value = Array.isArray(d) ? d.map((x) => x.msg).join('. ') : (d || 'No se pudo guardar la revisión')
+  } finally {
+    guardandoRevision.value = false
+  }
+}
+
+const exportando = ref(false)
+const errorExcel = ref('')
+async function exportar() {
+  errorExcel.value = ''
+  exportando.value = true
+  try {
+    await descargarArchivo(`/api/caja/cierres/${route.params.id}/reporte/excel`, {},
+      `cierre_${rep.value.caja.fecha}_${route.params.id}.xlsx`)
+  } catch (e) {
+    errorExcel.value = e.message
+  } finally {
+    exportando.value = false
+  }
+}
 
 // Secciones expandidas: al abrir, solo el cuadre y el arqueo. Las ventas
 // pueden ser muchas: cada entrega se expande aparte.

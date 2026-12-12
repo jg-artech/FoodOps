@@ -23,6 +23,7 @@ import PuntosVentaView from '@/views/PuntosVentaView.vue'
 import UsuariosView from '@/views/UsuariosView.vue'
 import CobrosPendientesView from '@/views/CobrosPendientesView.vue'
 import ReporteCierreView from '@/views/ReporteCierreView.vue'
+import HistorialCierresView from '@/views/HistorialCierresView.vue'
 import PersonalCocinaView from '@/views/PersonalCocinaView.vue'
 import {
   ROLES_ADMINISTRAR_PERSONAL_COCINA,
@@ -59,7 +60,8 @@ const routes = [
   { path: '/caja/desperdicios', component: DesperdiciosView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/fondos-repartidor', component: FondosRepartidorView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/cierre', component: CierreCajaView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
-  // Reporte de un cierre: responsable (su tienda), gerente general y admin.
+  // Historial y reporte de cierres: responsable (su tienda), gerente general y admin.
+  { path: '/caja/cierres', component: HistorialCierresView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/cierres/:id', component: ReporteCierreView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/cobros-pendientes', component: CobrosPendientesView, meta: { requiresAuth: true, roles: ROLES_CONFIRMAR_COBRO } },
   { path: '/caja/stock', component: StockView, meta: { requiresAuth: true, roles: ROLES_CAJA } },

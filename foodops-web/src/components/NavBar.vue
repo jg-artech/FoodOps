@@ -74,7 +74,7 @@ import SelectorTienda from '@/components/SelectorTienda.vue'
 import { useAuthStore } from '@/store/index'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
-import { ROLES_ADMINISTRAR_PERSONAL_COCINA, ROLES_CONFIRMAR_COBRO, ROLES_GERENCIA, ROLES_SOLO_POS, rutaInicio, tieneRol } from '@/permisos.js'
+import { ROLES_ADMINISTRAR_PERSONAL_COCINA, ROLES_CAJA, ROLES_CONFIRMAR_COBRO, ROLES_GERENCIA, ROLES_SOLO_POS, rutaInicio, tieneRol } from '@/permisos.js'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -105,6 +105,7 @@ const enlaces = computed(() => tieneRol(auth.user, ROLES_SOLO_POS) ? [{ to: '/po
   { to: '/pos', label: 'POS' },
   { to: '/ordenes', label: 'Órdenes' },
   { to: '/caja', label: 'Caja' },
+  tieneRol(auth.user, ROLES_CAJA) && { to: '/caja/cierres', label: '📋 Cierres' },
   { to: '/pos/inventario-diario', label: '📦 Inventario' },
   esGerenteCentral.value && { to: '/central/abastecimiento', label: '🚚 Abastecimiento' },
   esGerenteGeneral.value && { to: '/central/reglas', label: '⚙️ Reglas Abastecimiento' },
