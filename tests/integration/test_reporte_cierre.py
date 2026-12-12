@@ -8,14 +8,15 @@ responsable ve los de su tienda; gerente general y admin, los de todas.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from foodops.db.models import AuditLog, Empresa, MetodoPago, OrdenEstado
+from foodops.db.models import AuditLog, Empresa, MetodoPago, OrdenEstado, OrdenItem
+from foodops.db.models_stock import CategoriaMenu, ProductoMenu
 from foodops.db.models_caja import (
     ArqueoCaja,
     CajaDiaria,
@@ -28,6 +29,7 @@ from foodops.utils import timeutils
 from tests.integration.test_entregas_efectivo import (
     HOY,
     RELOJ_HOY,
+    VENTA_AYER,
     URL_VUELTOS,
     _auth,
     _crear_tienda,
@@ -260,7 +262,7 @@ def test_reporte_de_cierre_trae_todas_las_secciones(api, S, tienda):
     assert [(x["tipo"], x["denominacion"], x["cantidad"], x["subtotal"]) for x in rep["arqueo"]["lineas"]] == [
         ("billete", 200.0, 3, 600.0), ("billete", 20.0, 1, 20.0), ("billete", 10.0, 1, 10.0), ("billete", 5.0, 1, 5.0)]
 
-    ventas = rep["ventas_del_dia"]
+    ventas = rep["ventas"]
     assert {m["metodo"]: (m["ordenes"], m["total"]) for m in ventas["por_metodo"]} == {
         "efectivo": (2, 155.0), "tarjeta": (1, 80.0)}
     assert ventas["total"] == 235.0
@@ -321,3 +323,123 @@ def test_reporte_permisos(api, S, empresa, tienda):
     assert api.get(_url_reporte(t["caja"]), headers=_auth(otra["resp"])).status_code == 403
     for quien in ("vendedor", "cocinero", "gerente_punto"):
         assert api.get(_url_reporte(t["caja"]), headers=_auth(t[quien])).status_code == 403, quien
+
+
+# ─── Ventas por producto del menú ───
+
+def _items(S, orden_id, *items):
+    """items: (producto, cantidad, precio_unitario[, tipo])."""
+    s = S()
+    for it in items:
+        producto, cantidad, precio = it[:3]
+        tipo = it[3] if len(it) > 3 else "producto"
+        s.add(OrdenItem(orden_id=orden_id, producto=producto, cantidad=cantidad, precio_unitario=precio,
+                        subtotal=cantidad * precio, tipo=tipo))
+    s.commit()
+    s.close()
+
+
+@pytest.fixture
+def menu(S):
+    """Dos categorías nuevas (posición 1 y 2) con productos de nombre único."""
+    s = S()
+    suf = uuid.uuid4().hex[:6]
+    combos = CategoriaMenu(clave=f"rcc_{suf}", nombre="Combos RC", posicion=1)
+    bebidas = CategoriaMenu(clave=f"rcb_{suf}", nombre="Bebidas RC", posicion=2)
+    s.add_all([combos, bebidas])
+    s.flush()
+    m = {
+        "combo": f"Combo Familiar {suf}",
+        "super": f"Super Combo {suf}",
+        "pepsi": f"Pepsi {suf}",
+        "combos": combos.clave,
+        "bebidas": bebidas.clave,
+    }
+    s.add_all([
+        ProductoMenu(nombre=m["combo"], precio=95, categoria=combos.clave),
+        ProductoMenu(nombre=m["super"], precio=130, categoria=combos.clave),
+        ProductoMenu(nombre=m["pepsi"], precio=10, categoria=bebidas.clave),
+    ])
+    s.commit()
+    s.close()
+    return m
+
+
+def _cerrar(api, t):
+    r = api.post(URL_CERRAR, json={"efectivo_contado": 500}, headers=_auth(t["resp"]))
+    assert r.status_code == 200, r.text
+
+
+def test_ventas_por_producto_agrupa_por_categoria_y_precio_pagado(api, S, tienda, menu):
+    t, m = tienda, menu
+    _inventario_cierre(S, t, t["caja"])
+    # Tarjeta (cobrada): un combo personalizado y dos Pepsi.
+    a = _orden(S, t, t["vendedor"], 210, cobro="cobrada", metodo=MetodoPago.TARJETA)
+    _items(S, a, (f"{m['combo']} (Pepsi 1.75L, 2x Arroz (porción))", 1, 95.0),
+           (m["pepsi"], 2, 10.0), (m["super"], 1, 95.0))
+    # Transferencia: el mismo combo con otra personalización, a otro precio,
+    # un producto que ya no está en el menú y un cargo de entrega.
+    b = _orden(S, t, t["vendedor"], 225, cobro="cobrada", metodo=MetodoPago.TRANSFERENCIA)
+    _items(S, b, (f"{m['combo']} (Coca 1.5L, Ensalada (porción))", 1, 95.0),
+           (m["combo"], 1, 90.0), ("Producto viejo (grande)", 1, 15.0),
+           ("Cargo de entrega", 1, 25.0, "entrega"))
+    # Cancelada: no cuenta.
+    c = _orden(S, t, t["vendedor"], 95, cobro="cobrada", metodo=MetodoPago.TARJETA,
+               estado=OrdenEstado.CANCELADO)
+    _items(S, c, (m["combo"], 1, 95.0))
+    _cerrar(api, t)
+
+    r = api.get(_url_reporte(t["caja"]), headers=_auth(t["resp"]))
+    assert r.status_code == 200, r.text
+    pp = r.json()["ventas"]["por_producto"]
+    resumen = [(c["clave"], c["unidades"], c["total"],
+                [(p["producto"], p["cantidad"], p["precio"], p["total"]) for p in c["productos"]])
+               for c in pp["categorias"]]
+    assert resumen == [
+        (m["combos"], 4, 375.0, [
+            (m["combo"], 1, 90.0, 90.0),
+            (m["combo"], 2, 95.0, 190.0),
+            (m["super"], 1, 95.0, 95.0),
+        ]),
+        (m["bebidas"], 2, 20.0, [(m["pepsi"], 2, 10.0, 20.0)]),
+        ("sin_categoria", 1, 15.0, [("Producto viejo", 1, 15.0, 15.0)]),
+    ]
+    assert pp["categorias"][0]["nombre"] == "Combos RC"
+    assert pp["categorias"][-1]["nombre"] == "Sin categoría"
+    assert pp["unidades"] == 7
+    assert pp["total_productos"] == 410.0
+    assert pp["cargos_entrega"] == {"cantidad": 1, "total": 25.0}
+    assert pp["total"] == 435.0
+
+
+def test_ventas_de_la_caja_van_desde_el_cierre_anterior(api, S, tienda, menu):
+    """Una caja abierta varios días cuenta las ventas desde el cierre de la
+    caja anterior de la tienda, no solo las del día de su fecha."""
+    t, m = tienda, menu
+    s = S()
+    s.add(CajaDiaria(punto_id=t["punto"], fecha=date(2026, 4, 13), fondo_inicial=500, estado="cerrada",
+                     abierta_por=t["resp"]["user_id"], cerrada_por=t["resp"]["user_id"],
+                     created_at=datetime(2026, 4, 13, 14, 0), cerrada_at=datetime(2026, 4, 14, 4, 0)))
+    s.commit()
+    s.close()
+    _inventario_cierre(S, t, t["caja"])
+    antes = _orden(S, t, t["vendedor"], 10, cobro="cobrada", metodo=MetodoPago.TARJETA,
+                   venta_at=datetime(2026, 4, 14, 3, 0))
+    _items(S, antes, (m["pepsi"], 1, 10.0))
+    ayer = _orden(S, t, t["vendedor"], 95, cobro="cobrada", metodo=MetodoPago.TARJETA, venta_at=VENTA_AYER)
+    _items(S, ayer, (m["combo"], 1, 95.0))
+    _cerrar(api, t)
+
+    ventas = api.get(_url_reporte(t["caja"]), headers=_auth(t["resp"])).json()["ventas"]
+    assert ventas["desde"] == "2026-04-14T04:00:00"
+    assert [o["orden_id"] for o in ventas["otros_metodos"]] == [ayer]
+    (cat,) = ventas["por_producto"]["categorias"]
+    assert [(p["producto"], p["cantidad"]) for p in cat["productos"]] == [(m["combo"], 1)]
+
+
+def test_ventas_por_producto_vacio(api, S, tienda):
+    t = tienda
+    _inventario_cierre(S, t, t["caja"])
+    _cerrar(api, t)
+    pp = api.get(_url_reporte(t["caja"]), headers=_auth(t["resp"])).json()["ventas"]["por_producto"]
+    assert pp == {"categorias": [], "unidades": 0, "total_productos": 0.0, "cargos_entrega": None, "total": 0.0}

@@ -20,6 +20,8 @@ from foodops.core.auth import (
 from foodops.core.config import settings
 from foodops.db.models import (
     AuditLog,
+    ITEM_TIPO_ENTREGA,
+    OrdenItem,
     Usuario,
     VUELTO_ENTREGADO,
     VUELTO_PREPARADO,
@@ -48,7 +50,7 @@ from foodops.db.models_caja import (
     ItemInventario,
     TransaccionPedido,
 )
-from foodops.db.models_stock import ProductoComponente, ProductoMenu
+from foodops.db.models_stock import CategoriaMenu, ProductoComponente, ProductoMenu
 from foodops.domain.schemas_caja import (
     CajaDiariaCerrarRequest,
     CajaDiariaCreate,
@@ -320,6 +322,118 @@ def _calcular_efectivo_esperado(session, caja: CajaDiaria) -> Decimal:
 
 def _q2(valor) -> float:
     return float(Decimal(str(valor or 0)).quantize(Decimal("0.01")))
+
+
+def _periodo_ventas_cierre(session, caja) -> tuple[datetime, datetime]:
+    """Periodo de ventas de una caja cerrada: desde el cierre de la caja
+    anterior de la tienda hasta el cierre de esta, para que una caja abierta
+    varios días cuente todas sus ventas y ninguna orden quede entre dos cajas.
+    La primera caja de la tienda empieza en su apertura o en el inicio del
+    día de su fecha, lo que sea antes."""
+    anterior = session.execute(
+        select(func.max(CajaDiaria.cerrada_at)).where(
+            CajaDiaria.punto_id == caja.punto_id,
+            CajaDiaria.id != caja.id,
+            CajaDiaria.estado == "cerrada",
+            CajaDiaria.cerrada_at < caja.cerrada_at,
+        )
+    ).scalar_one_or_none()
+    if anterior is not None:
+        return anterior, caja.cerrada_at
+    inicio_dia, _ = _day_bounds(caja.fecha)
+    desde = min(caja.created_at, inicio_dia) if caja.created_at else inicio_dia
+    return desde, caja.cerrada_at
+
+
+_SIN_CATEGORIA = "sin_categoria"
+
+
+def _ventas_por_producto(session, ordenes) -> dict:
+    """Unidades vendidas por producto del menú, agrupadas por categoría, con
+    el precio que pagó el cliente (precio_unitario de la orden). Un combo
+    personalizado se guarda como "Combo Familiar (Pepsi 1.75L, ...)": se
+    agrupa en su producto del menú; lo que trae va dentro de su precio. Un
+    mismo producto vendido a dos precios sale en dos filas. orden_items no
+    guarda producto_menu_id: se busca por nombre exacto o por el nombre del
+    menú seguido de " (". Lo que no está en el menú va a "Sin categoría"."""
+    orden_ids = [o.id for o in ordenes]
+    items = session.execute(
+        select(OrdenItem).where(OrdenItem.orden_id.in_(orden_ids))
+    ).scalars().all() if orden_ids else []
+
+    # Nombre del menú -> categoría; con nombres repetidos gana el activo.
+    categoria_de: dict = {}
+    for p in session.execute(
+        select(ProductoMenu).order_by(ProductoMenu.activo, ProductoMenu.id)
+    ).scalars():
+        categoria_de[p.nombre] = p.categoria
+    nombres_menu = sorted(categoria_de, key=len, reverse=True)
+    categorias = {
+        c.clave: c for c in session.execute(select(CategoriaMenu)).scalars()
+    }
+
+    def producto_del_menu(nombre: str):
+        if nombre in categoria_de:
+            return nombre
+        for n in nombres_menu:
+            if nombre.startswith(n + " ("):
+                return n
+        return None
+
+    grupos: dict = {}
+    entrega = {"cantidad": 0, "total": Decimal("0")}
+    for it in items:
+        subtotal = Decimal(str(it.subtotal))
+        if it.tipo == ITEM_TIPO_ENTREGA:
+            entrega["cantidad"] += it.cantidad
+            entrega["total"] += subtotal
+            continue
+        base = producto_del_menu(it.producto)
+        if base is None:
+            clave = _SIN_CATEGORIA
+            nombre = it.producto.split(" (", 1)[0]
+        else:
+            clave = categoria_de[base]
+            nombre = base
+        precio = Decimal(str(it.precio_unitario)).quantize(Decimal("0.01"))
+        g = grupos.setdefault(clave, {})
+        fila = g.setdefault((nombre, precio), {"cantidad": 0, "total": Decimal("0")})
+        fila["cantidad"] += it.cantidad
+        fila["total"] += subtotal
+
+    def orden_categoria(clave):
+        c = categorias.get(clave)
+        if clave == _SIN_CATEGORIA or c is None:
+            return (1, 0, clave)
+        return (0, c.posicion, clave)
+
+    salida = []
+    for clave in sorted(grupos, key=orden_categoria):
+        c = categorias.get(clave)
+        filas = [
+            {"producto": nombre, "precio": _q2(precio), "cantidad": f["cantidad"], "total": _q2(f["total"])}
+            for (nombre, precio), f in sorted(grupos[clave].items(), key=lambda kv: (kv[0][1], kv[0][0]))
+        ]
+        salida.append({
+            "clave": clave,
+            "nombre": c.nombre if c else ("Sin categoría" if clave == _SIN_CATEGORIA else clave),
+            "emoji": c.emoji if c else None,
+            "unidades": sum(f["cantidad"] for f in filas),
+            "total": _q2(sum((f["total"] for f in grupos[clave].values()), Decimal("0"))),
+            "productos": filas,
+        })
+
+    total_productos = sum(
+        (f["total"] for g in grupos.values() for f in g.values()), Decimal("0"))
+    return {
+        "categorias": salida,
+        "unidades": sum(c["unidades"] for c in salida),
+        "total_productos": _q2(total_productos),
+        "cargos_entrega": {
+            "cantidad": entrega["cantidad"], "total": _q2(entrega["total"]),
+        } if entrega["cantidad"] else None,
+        "total": _q2(total_productos + entrega["total"]),
+    }
 
 
 def _nombres_usuarios(session, ids) -> dict:
@@ -1574,7 +1688,8 @@ def reporte_de_cierre(
 ):
     """Reporte completo de un cierre (migración 020): cuadre paso a paso,
     arqueo, ventas que forman el efectivo, gastos, fondos de repartidor,
-    otras ventas del día, inventario de apertura y cierre, y cancelaciones.
+    ventas de la caja por método y por producto del menú, inventario de
+    apertura y cierre, y cancelaciones.
 
     Responsable: solo su tienda. Gerente general y admin: cualquier tienda
     de su empresa. Solo cajas cerradas (409 con la caja abierta). Las cajas
@@ -1611,14 +1726,15 @@ def reporte_de_cierre(
             for a in arqueo
         ]
 
-        # Ventas del día de la caja (la fecha solo cuenta para el reporte de
-        # ventas; el efectivo de la caja es el de sus entregas).
-        day_start, day_end = _day_bounds(caja.fecha)
+        # Ventas de la caja: órdenes creadas desde el cierre de la caja
+        # anterior hasta este cierre, con cualquier método de pago. Solo el
+        # efectivo entra al cuadre (por sus entregas).
+        desde, hasta = _periodo_ventas_cierre(session, caja)
         ordenes_dia = session.execute(
             select(Orden).where(
                 Orden.punto_id == caja.punto_id,
-                Orden.created_at >= day_start,
-                Orden.created_at < day_end,
+                Orden.created_at >= desde,
+                Orden.created_at <= hasta,
                 Orden.estado != OrdenEstado.CANCELADO,
             ).order_by(Orden.created_at, Orden.id)
         ).scalars().all()
@@ -1693,13 +1809,16 @@ def reporte_de_cierre(
                 "lineas": arqueo_lineas,
                 "total": _q2(sum((Decimal(str(x["subtotal"])) for x in arqueo_lineas), Decimal("0"))),
             } if arqueo_lineas else None,
-            "ventas_del_dia": {
+            "ventas": {
+                "desde": desde.isoformat(),
+                "hasta": hasta.isoformat(),
                 "por_metodo": [
                     {"metodo": m["metodo"], "ordenes": m["ordenes"], "total": _q2(m["total"])}
                     for m in sorted(por_metodo.values(), key=lambda m: m["metodo"])
                 ],
                 "total": _q2(sum((m["total"] for m in por_metodo.values()), Decimal("0"))),
                 "otros_metodos": otros_metodos,
+                "por_producto": _ventas_por_producto(session, ordenes_dia),
             },
             "inventario": {
                 "apertura": inventario_dict("apertura"),

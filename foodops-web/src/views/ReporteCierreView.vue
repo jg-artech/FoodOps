@@ -132,17 +132,52 @@
         </div>
       </SeccionPlegable>
 
-      <!-- Ventas del día por método -->
-      <SeccionPlegable v-model:abierta="abiertas.ventasDia" titulo="Ventas del día por método de pago"
-        subtitulo="Órdenes no canceladas del día de la caja. Solo el efectivo entra al cuadre."
-        :resumen="formatQ(rep.ventas_del_dia.total)">
-        <div v-for="m in rep.ventas_del_dia.por_metodo" :key="m.metodo" class="flex justify-between border-t py-1">
+      <!-- Ventas por producto del menú -->
+      <SeccionPlegable v-model:abierta="abiertas.productos" titulo="Ventas por producto del menú"
+        :subtitulo="`${porProducto.unidades} unidad(es) · ${periodoVentas}`"
+        :resumen="formatQ(porProducto.total)">
+        <p v-if="!porProducto.categorias.length" class="text-gray-400">No hubo ventas.</p>
+        <div v-for="c in porProducto.categorias" :key="c.clave" class="mb-3">
+          <div class="flex justify-between font-semibold text-gray-800 border-b pb-1">
+            <span>{{ c.emoji ? c.emoji + ' ' : '' }}{{ c.nombre }} <span class="text-xs font-normal text-gray-400">· {{ c.unidades }} unidad(es)</span></span>
+            <span class="tabular-nums">{{ formatQ(c.total) }}</span>
+          </div>
+          <table class="w-full">
+            <thead class="text-xs text-gray-400 uppercase"><tr>
+              <th class="text-left py-1 font-normal">Producto</th><th class="text-right font-normal">Cantidad</th>
+              <th class="text-right font-normal">Precio pagado</th><th class="text-right font-normal">Monto total</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="p in c.productos" :key="p.producto + p.precio" class="border-t border-gray-100">
+                <td class="py-1">{{ p.producto }}</td>
+                <td class="text-right tabular-nums">{{ p.cantidad }}</td>
+                <td class="text-right tabular-nums">{{ formatQ(p.precio) }}</td>
+                <td class="text-right tabular-nums">{{ formatQ(p.total) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="porProducto.cargos_entrega" class="flex justify-between border-t py-1 text-gray-600">
+          <span>Cargos de entrega · {{ porProducto.cargos_entrega.cantidad }}</span>
+          <span class="tabular-nums">{{ formatQ(porProducto.cargos_entrega.total) }}</span>
+        </div>
+        <div v-if="porProducto.categorias.length" class="flex justify-between border-t-2 pt-2 mt-1 font-bold">
+          <span>Total vendido · {{ porProducto.unidades }} unidad(es)</span>
+          <span class="tabular-nums">{{ formatQ(porProducto.total) }}</span>
+        </div>
+      </SeccionPlegable>
+
+      <!-- Ventas por método de pago -->
+      <SeccionPlegable v-model:abierta="abiertas.ventasDia" titulo="Ventas por método de pago"
+        :subtitulo="`Órdenes no canceladas · ${periodoVentas}. Solo el efectivo entra al cuadre.`"
+        :resumen="formatQ(rep.ventas.total)">
+        <div v-for="m in rep.ventas.por_metodo" :key="m.metodo" class="flex justify-between border-t py-1">
           <span class="capitalize">{{ m.metodo }} · {{ m.ordenes }} orden(es)</span>
           <span class="tabular-nums">{{ formatQ(m.total) }}</span>
         </div>
-        <details v-if="rep.ventas_del_dia.otros_metodos.length" class="mt-2">
+        <details v-if="rep.ventas.otros_metodos.length" class="mt-2">
           <summary class="cursor-pointer text-xs text-gray-500">Ver órdenes con tarjeta o transferencia</summary>
-          <div v-for="o in rep.ventas_del_dia.otros_metodos" :key="o.orden_id" class="flex justify-between text-xs text-gray-600 py-0.5">
+          <div v-for="o in rep.ventas.otros_metodos" :key="o.orden_id" class="flex justify-between text-xs text-gray-600 py-0.5">
             <span>{{ o.numero_orden }} · {{ o.cliente_nombre || 'Sin nombre' }} · {{ o.metodo }}</span>
             <span class="tabular-nums">{{ formatQ(o.total) }}</span>
           </div>
@@ -205,7 +240,7 @@ const error = ref('')
 // pueden ser muchas: cada entrega se expande aparte.
 const abiertas = reactive({
   cuadre: true, arqueo: true, ventas: false, gastos: false, fondos: false,
-  ventasDia: false, inventario: false, cancelaciones: false,
+  productos: false, ventasDia: false, inventario: false, cancelaciones: false,
 })
 const entregasAbiertas = reactive({})
 function todasEntregas(valor) {
@@ -242,6 +277,8 @@ const filasCuadre = computed(() => {
   return filas
 })
 
+const porProducto = computed(() => rep.value.ventas.por_producto)
+const periodoVentas = computed(() => `del ${fechaHora(rep.value.ventas.desde)} al ${fechaHora(rep.value.ventas.hasta)}`)
 const fondos = computed(() => [...(rep.value?.cuadre.fondos_pendientes || []), ...(rep.value?.cuadre.fondos_liquidados || [])])
 const consumo = computed(() => Object.fromEntries((rep.value?.inventario.consumo || []).map((c) => [c.item_id, c])))
 
