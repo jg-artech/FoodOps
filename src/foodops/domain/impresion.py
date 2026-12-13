@@ -5,7 +5,6 @@ encolar el ABRIR_CAJON automático y los tickets (de venta y de vuelto) sin un i
 circular (router_impresion ya importa de router_ordenes).
 """
 import logging
-import re
 from datetime import datetime
 from typing import Optional
 
@@ -21,15 +20,12 @@ from foodops.db.models import (
     TRABAJO_TIPO_ABRIR_CAJON,
     TRABAJO_TIPO_TICKET,
     TRABAJO_TIPO_TICKET_VUELTO,
-    ITEM_TIPO_PRODUCTO,
     Orden,
     OrdenItem,
     PuntoVenta,
     TrabajoImpresion,
     Usuario,
 )
-from foodops.db.models_caja import ItemInventario
-from foodops.db.models_stock import ProductoComponente, ProductoMenu
 
 logger = logging.getLogger(__name__)
 
@@ -89,87 +85,6 @@ def nombre_usuario(session, usuario_id: Optional[int]) -> Optional[str]:
     return (u.nombre_completo or u.username) if u else None
 
 
-# Mismo desglose que KitchenTicket.vue: NewOrderView guarda el item como
-# "Nombre base (elección, 2x Otra elección (porción))".
-_RE_DESGLOSE = re.compile(r"^(.+?)\s\((.+)\)$", re.S)
-_RE_UNIDAD_FINAL = re.compile(r"\s*\([^)]*\)\s*$")
-_RE_CANTIDAD = re.compile(r"^(\d+)x\s+(.+)$")
-
-
-def _desglosar(nombre: str) -> tuple[str, list[tuple[str, int]]]:
-    m = _RE_DESGLOSE.match(nombre)
-    if not m:
-        return nombre, []
-    extras = []
-    for ex in m.group(2).split(", "):
-        limpio = _RE_UNIDAD_FINAL.sub("", ex).strip()
-        con_cantidad = _RE_CANTIDAD.match(limpio)
-        if con_cantidad:
-            extras.append((con_cantidad.group(2), int(con_cantidad.group(1))))
-        else:
-            extras.append((limpio, 1))
-    return m.group(1), extras
-
-
-def _formato_cantidad(n: float) -> str:
-    """Enteros sin decimales; fracciones con hasta 2 decimales (1.5, no 1.50)."""
-    n = round(float(n), 2)
-    if n == int(n):
-        return str(int(n))
-    return f"{n:.2f}".rstrip("0").rstrip(".")
-
-
-def agregar_componentes(session, items: list) -> None:
-    """Agrega a cada item de producto lo que Cocina muestra en su tarjeta:
-    producto_base (nombre sin las elecciones) y componentes [{nombre,
-    cantidad}]: primero los fijos de la receta (elegible = false), luego las
-    elecciones del cliente, con la cantidad de toda la línea.
-
-    El producto se busca por nombre entre los activos del menú, como Cocina
-    (orden_items no guarda producto_menu_id). Si no se encuentra, el item
-    queda sin componentes y el ticket imprime el nombre completo, como antes.
-    """
-    nombres = {i["producto"] for i in items if (i.get("tipo") or ITEM_TIPO_PRODUCTO) == ITEM_TIPO_PRODUCTO}
-    if not nombres:
-        return
-    productos: dict = {}
-    for p in session.execute(
-        select(ProductoMenu).where(ProductoMenu.activo.is_(True)).order_by(ProductoMenu.id)
-    ).scalars():
-        productos.setdefault(p.nombre, p)
-    fijos: dict = {}
-    for c, inv in session.execute(
-        select(ProductoComponente, ItemInventario)
-        .join(ItemInventario, ItemInventario.id == ProductoComponente.item_inventario_id)
-        .where(ProductoComponente.elegible.is_not(True))
-        .order_by(ProductoComponente.id)
-    ).all():
-        fijos.setdefault(c.producto_menu_id, []).append((inv.nombre, float(c.cantidad)))
-
-    for item in items:
-        if (item.get("tipo") or ITEM_TIPO_PRODUCTO) != ITEM_TIPO_PRODUCTO:
-            continue
-        nombre = item["producto"] or ""
-        # Un nombre del menú con paréntesis propios no se desglosa.
-        if nombre in productos:
-            base, extras = nombre, []
-        else:
-            base, extras = _desglosar(nombre)
-        producto = productos.get(base)
-        if producto is None:
-            continue
-        cantidad = float(item.get("cantidad") or 0)
-        componentes = [
-            {"nombre": n, "cantidad": _formato_cantidad(c * cantidad)}
-            for n, c in fijos.get(producto.id, [])
-        ] + [
-            {"nombre": n, "cantidad": _formato_cantidad(c * cantidad)}
-            for n, c in extras
-        ]
-        item["producto_base"] = base
-        item["componentes"] = componentes
-
-
 def payload_ticket(session, orden: Orden, punto: PuntoVenta) -> dict:
     """JSON estructurado del ticket de venta para el agente, NUNCA HTML (§9.1).
 
@@ -191,8 +106,6 @@ def payload_ticket(session, orden: Orden, punto: PuntoVenta) -> dict:
     # Los datos fiscales (NIT) no van al ticket ni se guardan en la cola de
     # impresión: el ticket no es factura.
     orden_d.pop("datos_factura", None)
-    # Detalle de cada producto como en la tarjeta de Cocina (2026-12-13).
-    agregar_componentes(session, orden_d["items"])
     return {"version": 1, "orden": orden_d}
 
 
@@ -233,32 +146,14 @@ def payload_ticket_vuelto(orden: Orden, punto: PuntoVenta, *, vendedor_nombre: O
     }
 
 
-def payload_ticket_detallado_con_vuelto(session, orden: Orden, punto: PuntoVenta, *,
-                                        vendedor_nombre: Optional[str], reimpresion: bool) -> dict:
-    """Un solo papel por orden con vuelto (pedido de Centro, 2026-12-13): el
-    ticket detallado ("orden", igual que payload_ticket) más el bloque
-    "vuelto". El agente actual lo imprime con escpos.ticket, que agrega la
-    leyenda VUELTO; un agente anterior solo lee "vuelto" y saca el ticket de
-    vuelto de siempre."""
-    payload = payload_ticket(session, orden, punto)
-    payload["vuelto"] = payload_ticket_vuelto(
-        orden, punto, vendedor_nombre=vendedor_nombre, reimpresion=reimpresion
-    )["vuelto"]
-    return payload
-
-
 def encolar_ticket_vuelto(session, orden: Orden, punto: PuntoVenta, usuario_id: int, *,
                           vendedor_nombre: Optional[str], reimpresion: bool) -> TrabajoImpresion:
-    """Crea un trabajo TICKET_VUELTO con el ticket detallado de la orden y su
-    vuelto (payload_ticket_detallado_con_vuelto). Con reimpresion=False, el
-    ok del agente marca el vuelto como preparado; con True no cambia
-    vuelto_estado."""
+    """Crea un trabajo TICKET_VUELTO. Con reimpresion=False, el ok del agente
+    marca el vuelto como preparado; con True no cambia vuelto_estado."""
     trabajo = TrabajoImpresion(
         punto_id=orden.punto_id,
         tipo=TRABAJO_TIPO_TICKET_VUELTO,
-        payload=payload_ticket_detallado_con_vuelto(
-            session, orden, punto, vendedor_nombre=vendedor_nombre, reimpresion=reimpresion
-        ),
+        payload=payload_ticket_vuelto(orden, punto, vendedor_nombre=vendedor_nombre, reimpresion=reimpresion),
         estado=TRABAJO_ESTADO_PENDIENTE,
         solicitado_por=usuario_id,
         orden_id=orden.id,

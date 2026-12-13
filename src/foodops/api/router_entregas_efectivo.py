@@ -15,8 +15,7 @@ entrega: sus órdenes pasan a COBRADA y prepara el vuelto de cada una.
   debe igualar la suma de recibido. Un rechazo no cambia órdenes: las libera
   para otra entrega.
 - Vuelto: al confirmar, cada orden con vuelto > 0 guarda vuelto_monto. Con
-  impresora activa se encola un ticket_vuelto (que también lleva el detalle
-  de la orden: un solo papel por orden), y el ok del agente la marca
+  impresora activa se encola un ticket_vuelto, y el ok del agente la marca
   'preparado' (router_impresion.agente_resultado). Sin impresora, el cajero
   la marca 'preparado_manual'. Quien entrega el paquete la marca 'entregado'
   (PUT /api/ordenes/{id}/vuelto-entregado).
@@ -411,9 +410,9 @@ def resolver_entrega(
     """El cajero confirma o rechaza una entrega pendiente.
 
     Confirmar: sus órdenes pasan a COBRADA y, por cada una con vuelto > 0, se
-    guarda vuelto_monto. Con impresora activa sale un solo ticket por orden:
-    ticket_vuelto (detalle de la orden más la leyenda VUELTO) si tiene
-    vuelto, ticket detallado (tipo ticket) si no.
+    guarda vuelto_monto y, con impresora activa, se encola un ticket_vuelto.
+    Con impresora activa se encola además el ticket detallado (tipo ticket)
+    de cada orden del lote, con o sin vuelto.
     También el ABRIR_CAJON de la entrega si la tienda tiene cajón. Nada de lo
     de impresión bloquea la confirmación.
     Rechazar: exige observación y libera las órdenes para otra entrega."""
@@ -483,24 +482,22 @@ def resolver_entrega(
                 if vuelto > 0:
                     o.vuelto_monto = vuelto
                 session.flush()
-                # Un solo papel por orden, ya con los montos confirmados, para
-                # quien prepara antes de que la orden esté lista. Solo con
-                # impresora por agente. Con vuelto, el ticket_vuelto lleva el
-                # detalle de la orden y la leyenda VUELTO; sin vuelto, el
-                # ticket detallado (pedido de Centro, 2026-12-13).
+                # Ticket detallado de cada orden, con o sin vuelto, ya con los
+                # montos confirmados: llega a quien prepara antes de que la
+                # orden esté lista. Solo con impresora por agente.
                 ticket_orden_id = None
                 if punto is not None and punto.impresora_activa:
-                    if vuelto > 0:
+                    ticket_orden_id = _encolar_ticket_orden_seguro(session, o, punto, current_user.user_id)
+                    if ticket_orden_id is not None:
+                        tickets_orden.append(ticket_orden_id)
+                if vuelto > 0:
+                    if punto is not None and punto.impresora_activa:
                         trabajo_id = _encolar_ticket_seguro(
                             session, o, punto, current_user.user_id,
                             vendedor_nombre=vendedor_nombre, reimpresion=False,
                         )
                         if trabajo_id is not None:
                             tickets.append(trabajo_id)
-                    else:
-                        ticket_orden_id = _encolar_ticket_orden_seguro(session, o, punto, current_user.user_id)
-                        if ticket_orden_id is not None:
-                            tickets_orden.append(ticket_orden_id)
                 detalle_ordenes.append({
                     "id": o.id,
                     "numero_orden": o.numero_orden,

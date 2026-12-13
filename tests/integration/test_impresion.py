@@ -507,42 +507,34 @@ def test_confirmar_entrega_no_depende_de_la_impresion(api, ctx, engine, S, monke
 # ---------------------------------------------------------------------------
 
 
-def test_confirmar_lote_encola_un_solo_ticket_por_orden(api, ctx, engine, S):
-    """Un papel por orden (pedido de Centro, 2026-12-13): con vuelto, el
-    ticket_vuelto lleva el detalle de la orden y el vuelto; sin vuelto, el
-    ticket detallado."""
+def test_confirmar_lote_encola_un_ticket_detallado_por_orden(api, ctx, engine, S):
     con_vuelto = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
     sin_vuelto = _orden_de_vendedor(engine, ctx, "agente", total=60)
     entrega = _cobrar(api, ctx, "agente", [con_vuelto, sin_vuelto])
 
     trabajos = _trabajos_de_ordenes(S, [con_vuelto, sin_vuelto])
-    assert sorted((t.orden_id, t.tipo) for t in trabajos) == sorted(
-        [(con_vuelto, "ticket_vuelto"), (sin_vuelto, "ticket")])
-    por_orden = {t.orden_id: t for t in trabajos}
+    tickets = {t.orden_id: t for t in trabajos if t.tipo == "ticket"}
+    assert len([t for t in trabajos if t.tipo == "ticket"]) == 2
+    assert set(tickets) == {con_vuelto, sin_vuelto}
+    vueltos = [t for t in trabajos if t.tipo == "ticket_vuelto"]
+    assert [t.orden_id for t in vueltos] == [con_vuelto]
     assert all(t.estado == "pendiente" and t.solicitado_por == ctx["resp_agente"]["user_id"]
-               for t in trabajos)
+               for t in tickets.values())
 
-    # El ticket ya lleva el cobro confirmado; el de vuelto, también su bloque.
-    payload = por_orden[con_vuelto].payload
-    o = payload["orden"]
+    # El ticket ya lleva el cobro confirmado: recibido y vuelto en la de vuelto.
+    o = tickets[con_vuelto].payload["orden"]
     assert o["estado_cobro"] == "cobrada"
     assert o["monto_recibido"] == 100 and o["vuelto_entregado"] == 15 and o["vuelto_monto"] == 15
     assert o["items"] and "datos_factura" not in o
-    assert payload["vuelto"]["vuelto"] == 15 and payload["vuelto"]["reimpresion"] is False
-    payload = por_orden[sin_vuelto].payload
-    assert "vuelto" not in payload
-    o = payload["orden"]
+    o = tickets[sin_vuelto].payload["orden"]
     assert o["estado_cobro"] == "cobrada" and o["monto_recibido"] == 60 and o["vuelto_entregado"] == 0
 
     log = S.execute(select(AuditLog).where(
         AuditLog.accion == "CONFIRMAR_ENTREGA_EFECTIVO", AuditLog.entidad_id == str(entrega["id"]))
     ).scalar_one()
-    assert log.detalle["tickets_orden"] == [por_orden[sin_vuelto].id]
-    assert log.detalle["tickets_vuelto"] == [por_orden[con_vuelto].id]
-    assert {d["id"]: (d["ticket_orden_id"], d["ticket_vuelto_id"]) for d in log.detalle["ordenes"]} == {
-        con_vuelto: (None, por_orden[con_vuelto].id),
-        sin_vuelto: (por_orden[sin_vuelto].id, None),
-    }
+    assert sorted(log.detalle["tickets_orden"]) == sorted(t.id for t in tickets.values())
+    assert {d["id"]: d["ticket_orden_id"] for d in log.detalle["ordenes"]} == {
+        k: t.id for k, t in tickets.items()}
 
 
 def test_confirmar_lote_sin_impresora_no_encola_nada(api, ctx, engine, S):
@@ -604,20 +596,13 @@ def test_fallo_del_ticket_de_una_orden_no_revierte_la_confirmacion(api, ctx, eng
 
 
 def test_ticket_detallado_es_igual_al_de_la_reimpresion(api, ctx, engine, S):
-    sin_vuelto = _orden_de_vendedor(engine, ctx, "agente", total=60)
-    con_vuelto = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
-    _cobrar(api, ctx, "agente", [sin_vuelto, con_vuelto])
-    for orden_id in (sin_vuelto, con_vuelto):
-        r = api.post("/api/impresion/ticket", json={"orden_id": orden_id}, headers=_auth(ctx["resp_agente"]))
-        assert r.status_code == 201
-    trabajos = _trabajos_de_ordenes(S, [sin_vuelto, con_vuelto])
-    tickets = [t for t in trabajos if t.orden_id == sin_vuelto]
-    assert [t.tipo for t in tickets] == ["ticket", "ticket"]
+    orden_id = _orden_de_vendedor(engine, ctx, "agente", total=85, dinero_recibido=100, vuelto=15)
+    _cobrar(api, ctx, "agente", [orden_id])
+    r = api.post("/api/impresion/ticket", json={"orden_id": orden_id}, headers=_auth(ctx["resp_agente"]))
+    assert r.status_code == 201
+    tickets = [t for t in _trabajos_de_ordenes(S, [orden_id]) if t.tipo == "ticket"]
+    assert len(tickets) == 2
     assert tickets[0].payload == tickets[1].payload
-    # Con vuelto, la parte "orden" del ticket único es la de la reimpresión.
-    vuelto, reimpreso = [t for t in trabajos if t.orden_id == con_vuelto]
-    assert (vuelto.tipo, reimpreso.tipo) == ("ticket_vuelto", "ticket")
-    assert vuelto.payload["orden"] == reimpreso.payload["orden"]
 
 
 # ---------------------------------------------------------------------------
@@ -709,16 +694,14 @@ def test_agente_apagado_venta_guardada_y_trabajos_pendientes(api, ctx, S, token_
     trabajos = S.execute(select(TrabajoImpresion).where(
         (TrabajoImpresion.orden_id == orden_id) | (TrabajoImpresion.entrega_id == entrega["id"]))
     ).scalars().all()
-    # El ticket de venta, que pidió el vendedor al crear la orden; el único
-    # ticket de la confirmación de la entrega (con vuelto: ticket_vuelto con
-    # el detalle), a nombre del cajero, y el cajón de la entrega.
-    assert sorted(t.tipo for t in trabajos) == ["abrir_cajon", "ticket", "ticket_vuelto"]
-    (ticket,) = [t for t in trabajos if t.tipo == "ticket"]
-    assert ticket.id == ticket_creacion
-    assert ticket.solicitado_por == ctx["tomador_agente"]["user_id"]
-    (ticket_confirmacion,) = [t for t in trabajos if t.tipo == "ticket_vuelto"]
+    # Dos "ticket": el de venta, que pidió el vendedor al crear la orden, y
+    # el detallado que encola la confirmación de la entrega, a nombre del
+    # cajero. Más el ticket de vuelto y el cajón de la entrega.
+    assert sorted(t.tipo for t in trabajos) == ["abrir_cajon", "ticket", "ticket", "ticket_vuelto"]
+    tickets = {t.id: t for t in trabajos if t.tipo == "ticket"}
+    assert tickets[ticket_creacion].solicitado_por == ctx["tomador_agente"]["user_id"]
+    (ticket_confirmacion,) = [t for i, t in tickets.items() if i != ticket_creacion]
     assert ticket_confirmacion.solicitado_por == ctx["resp_agente"]["user_id"]
-    assert ticket_confirmacion.payload["orden"]["id"] == orden_id
     assert all(t.estado == "pendiente" and t.tomado_at is None for t in trabajos)
 
     # Cuando el agente vuelve, los recoge.
@@ -1037,69 +1020,3 @@ def test_ticket_con_impresora_y_orden_cobrada_201(api, ctx, engine):
                  headers=_auth(ctx["tomador_agente"]))
     assert r.status_code == 201
     assert r.json()["tipo"] == "ticket" and r.json()["estado"] == "pendiente"
-
-
-# ---------------------------------------------------------------------------
-# Detalle de componentes en el ticket, como la tarjeta de Cocina (2026-12-13)
-# ---------------------------------------------------------------------------
-
-
-def test_ticket_detalla_componentes_como_cocina(engine, ctx):
-    from foodops.db.models_caja import ItemInventario
-    from foodops.db.models_stock import ProductoComponente, ProductoMenu
-    from foodops.domain.impresion import payload_ticket
-
-    sufijo = uuid.uuid4().hex[:8]
-    s = sessionmaker(bind=engine)()
-    try:
-        def item(nombre, n):
-            i = ItemInventario(nombre=f"{nombre} {sufijo}", tipo="insumo", unidad="porción", orden_conteo=n)
-            s.add(i)
-            s.flush()
-            return i
-
-        pollo, chirmol, arroz = item("Pollo Entero", 1), item("Chirmol", 2), item("Arroz", 3)
-        combo = ProductoMenu(nombre=f"Combo Prueba {sufijo}", precio=95, categoria="combos")
-        # Inactivo con el mismo nombre que un producto viejo: no se usa.
-        viejo = ProductoMenu(nombre=f"Viejo {sufijo}", precio=10, categoria="combos", activo=False)
-        s.add_all([combo, viejo])
-        s.flush()
-        s.add_all([
-            ProductoComponente(producto_menu_id=combo.id, item_inventario_id=pollo.id, cantidad=1),
-            ProductoComponente(producto_menu_id=combo.id, item_inventario_id=chirmol.id, cantidad=0.5),
-            ProductoComponente(producto_menu_id=combo.id, item_inventario_id=arroz.id, cantidad=1,
-                               elegible=True, grupo_elegible=1, nombre_grupo="Guarnición"),
-            ProductoComponente(producto_menu_id=viejo.id, item_inventario_id=pollo.id, cantidad=1),
-        ])
-        punto = s.get(PuntoVenta, ctx["tiendas"]["agente"])
-        orden = Orden(punto_id=punto.id, numero_orden=f"TEST-{sufijo}", metodo_pago=MetodoPago.EFECTIVO,
-                      total=230, estado=OrdenEstado.PENDIENTE, estado_cobro="pendiente_recibir")
-        s.add(orden)
-        s.flush()
-        elegido = f"{combo.nombre} (2x Arroz {sufijo} (porción), Frijoles {sufijo} (porción))"
-        s.add_all([
-            OrdenItem(orden_id=orden.id, producto=elegido, cantidad=2, precio_unitario=95, subtotal=190),
-            OrdenItem(orden_id=orden.id, producto=f"Viejo {sufijo}", cantidad=1, precio_unitario=10, subtotal=10),
-            OrdenItem(orden_id=orden.id, producto="Cargo de entrega", cantidad=1, precio_unitario=30,
-                      subtotal=30, tipo="entrega"),
-        ])
-        s.flush()
-
-        items = payload_ticket(s, orden, punto)["orden"]["items"]
-        combo_d, viejo_d, cargo_d = items
-        # Nombre completo intacto (lo usa el ticket del navegador y un agente viejo).
-        assert combo_d["producto"] == elegido
-        assert combo_d["producto_base"] == combo.nombre
-        # Fijos de la receta (no el elegible) y luego lo elegido, por 2 unidades.
-        assert combo_d["componentes"] == [
-            {"nombre": f"Pollo Entero {sufijo}", "cantidad": "2"},
-            {"nombre": f"Chirmol {sufijo}", "cantidad": "1"},
-            {"nombre": f"Arroz {sufijo}", "cantidad": "4"},
-            {"nombre": f"Frijoles {sufijo}", "cantidad": "2"},
-        ]
-        # Sin producto activo en el menú, ni cargo de entrega: sin detalle.
-        assert "componentes" not in viejo_d and "producto_base" not in viejo_d
-        assert "componentes" not in cargo_d
-    finally:
-        s.rollback()
-        s.close()
