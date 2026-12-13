@@ -25,17 +25,42 @@
           {{ etiquetaEstado(orden.estado) }}
         </span>
       </div>
-      <select v-if="puedeElegirResponsable" :id="`resp-${orden.id}`"
-        :value="orden.responsable_cocina?.id ?? ''" :disabled="asignando"
-        @change="$emit('asignar', orden, Number($event.target.value))"
-        class="w-full rounded-lg px-2 py-2 text-sm font-semibold bg-white/90 text-gray-900 focus:outline-none focus:ring-2 focus:ring-orange-400 disabled:opacity-60">
-        <option value="" disabled>{{ personal.length ? 'Elige quién la prepara' : 'Sin personal activo en esta tienda' }}</option>
-        <!-- Si el responsable actual fue desactivado, se sigue mostrando -->
-        <option v-if="orden.responsable_cocina && !personal.some(p => p.id === orden.responsable_cocina.id)"
-          :value="orden.responsable_cocina.id" disabled>{{ orden.responsable_cocina.nombre }}</option>
-        <option v-for="p in personal" :key="p.id" :value="p.id">{{ p.nombre }}</option>
-      </select>
-      <p v-else :id="`resp-${orden.id}`" class="text-sm font-semibold">
+      <!-- Lista propia en vez de <select> (pedido de Centro, 2026-12-13): letra
+           grande y filas separadas para no tocar a otra persona por error. El
+           <select> nativo no deja separar las opciones. Hasta ~10 personas:
+           la lista abierta tiene alto máximo y se desplaza. -->
+      <div v-if="puedeElegirResponsable">
+        <p v-if="!personal.length" class="text-base font-semibold text-yellow-300">
+          Sin personal activo en esta tienda
+        </p>
+        <template v-else>
+          <button type="button" :id="`resp-${orden.id}`" :disabled="asignando"
+            :aria-expanded="abierta" :aria-controls="`lista-resp-${orden.id}`"
+            @click="abierta = !abierta"
+            class="w-full flex items-center justify-between gap-2 rounded-xl px-4 py-3 text-lg font-bold bg-white text-gray-900 border-2 focus:outline-none focus:ring-2 focus:ring-orange-400 disabled:opacity-60"
+            :class="abierta ? 'border-orange-400' : 'border-transparent'">
+            <span class="truncate">{{ orden.responsable_cocina?.nombre || 'Elige quién la prepara' }}</span>
+            <span aria-hidden="true" class="shrink-0 text-base">{{ abierta ? '▲' : '▼' }}</span>
+          </button>
+          <ul v-if="abierta" :id="`lista-resp-${orden.id}`" role="listbox"
+            :aria-label="`Quién prepara la orden ${orden.numero_orden}`"
+            class="mt-2 max-h-80 overflow-y-auto rounded-xl bg-white p-2 space-y-2">
+            <li v-for="p in personal" :key="p.id">
+              <button type="button" role="option" :aria-selected="p.id === orden.responsable_cocina?.id"
+                :disabled="asignando" @click="elegir(p)"
+                class="w-full text-left px-4 py-3 rounded-lg text-xl font-bold border-2 transition disabled:opacity-60"
+                :class="p.id === orden.responsable_cocina?.id
+                  ? 'bg-orange-500 border-orange-500 text-white'
+                  : 'bg-gray-100 border-gray-200 text-gray-900 hover:bg-orange-100 hover:border-orange-300'">
+                {{ p.nombre }}
+              </button>
+            </li>
+          </ul>
+        </template>
+      </div>
+      <!-- Sin permiso para elegir (o el cocinero con responsable ya asignado:
+           solo resp. de tienda y gerencia reasignan, regla del 2026-11-26). -->
+      <p v-else :id="`resp-${orden.id}`" class="text-xl font-black leading-tight break-words">
         {{ orden.responsable_cocina?.nombre || 'Sin asignar' }}
       </p>
     </div>
@@ -125,7 +150,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { getMenu, contenidoDeItem } from '@/data/menu.js'
 import { itemsSinCargo } from '@/utils/cargoEntrega.js'
 import { TEXTO_ASIGNA_RESPONSABLE, TEXTO_ESPERANDO_COBRO, etiquetaEstado } from '@/utils/ordenes.js'
@@ -152,9 +177,18 @@ const props = defineProps({
   puedeMarcarVuelto: { type: Boolean, default: false },
   marcandoVuelto: { type: Boolean, default: false },
 })
-defineEmits(['cambiar', 'cancelar', 'asignar', 'vuelto'])
+const emit = defineEmits(['cambiar', 'cancelar', 'asignar', 'vuelto'])
 
 const vuelto = computed(() => estadoVuelto(props.orden))
+
+// Lista de responsable: se abre con el botón; elegir guarda y la cierra.
+const abierta = ref(false)
+function elegir(persona) {
+  if (persona.id !== props.orden.responsable_cocina?.id) emit('asignar', props.orden, persona.id)
+  abierta.value = false
+}
+// Si otro cambia el responsable mientras está abierta, se cierra.
+watch(() => props.orden.responsable_cocina?.id, () => { abierta.value = false })
 
 // Botón LISTO: primero el responsable (sin él la orden ni empezó), luego el
 // cobro: en preparando sin cobro se avisa que se espera la entrega de efectivo.
