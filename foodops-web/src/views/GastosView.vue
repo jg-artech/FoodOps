@@ -30,16 +30,36 @@
       </button>
     </div>
 
-    <h2 class="text-sm font-bold text-gray-500 uppercase tracking-wider mb-3">Gastos de hoy</h2>
+    <!-- Gastos de la caja en curso, no de todos los días (2026-12-13). Si la
+         caja abierta es de un día anterior, sus gastos siguen aquí hasta cerrarla. -->
+    <div class="flex items-baseline justify-between mb-3">
+      <h2 class="text-sm font-bold text-gray-500 uppercase tracking-wider">{{ tituloLista }}</h2>
+      <span v-if="gastos.length" class="text-sm font-bold text-gray-700">Total: {{ formatQ(total) }}</span>
+    </div>
+    <p v-if="caja && caja.fecha !== hoy && caja.estado === 'abierta'"
+      class="mb-3 text-sm bg-yellow-50 border border-yellow-300 text-yellow-800 rounded-lg px-3 py-2">
+      La caja abierta es del {{ fechaCorta(caja.fecha) }}: estos gastos son de esa caja. Ciérrala para empezar la de hoy.
+    </p>
+    <p v-if="errorLista" class="mb-3 text-sm text-red-500">{{ errorLista }}</p>
     <div v-if="loading" class="text-center py-8 text-gray-400">Cargando...</div>
-    <div v-else-if="!gastos.length" class="text-center py-8 text-gray-400">Sin gastos registrados hoy.</div>
+    <div v-else-if="!gastos.length" class="text-center py-8 text-gray-400">
+      {{ caja ? 'Sin gastos registrados en esta caja.' : 'No hay caja abierta.' }}
+    </div>
     <div v-else class="space-y-2">
-      <div v-for="g in gastos" :key="g.id" class="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-between">
+      <div v-for="g in gastos" :key="g.id" class="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3">
         <div class="min-w-0">
           <p class="font-semibold text-gray-800 text-sm truncate">{{ g.descripcion }}</p>
           <p class="text-xs text-gray-400">{{ categoriaLabel(g.categoria) }} · {{ hora(g.created_at) }}</p>
         </div>
-        <span class="font-bold text-red-500 shrink-0 ml-3">{{ formatQ(g.monto) }}</span>
+        <div class="flex items-center gap-3 shrink-0">
+          <span class="font-bold text-red-500">{{ formatQ(g.monto) }}</span>
+          <!-- Solo con la caja abierta; no hay edición: se elimina y se registra de nuevo. -->
+          <button v-if="puedeEliminar" type="button" :disabled="eliminandoId === g.id"
+            @click="eliminar(g)" :title="`Eliminar ${g.descripcion}`"
+            class="text-sm font-semibold text-gray-500 hover:text-red-600 border border-gray-300 hover:border-red-400 rounded-lg px-2 py-1 disabled:opacity-50">
+            {{ eliminandoId === g.id ? '...' : 'Eliminar' }}
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -60,7 +80,23 @@ const categorias = [
 ]
 
 const gastos = ref([])
+const caja = ref(null)
+const total = ref(0)
+const puedeEliminar = ref(false)
+const eliminandoId = ref(null)
+const errorLista = ref('')
 const loading = ref(true)
+
+// Fecha local de hoy (YYYY-MM-DD) para comparar con caja.fecha.
+const hoy = new Date().toLocaleDateString('en-CA')
+function fechaCorta(f) {
+  const [a, m, d] = f.split('-')
+  return `${d}/${m}/${a}`
+}
+const tituloLista = computed(() => {
+  if (!caja.value || caja.value.fecha === hoy) return 'Gastos de hoy'
+  return `Gastos de la caja del ${fechaCorta(caja.value.fecha)}`
+})
 const submitting = ref(false)
 const errorMsg = ref('')
 
@@ -77,11 +113,31 @@ function hora(iso) {
 
 async function cargar() {
   loading.value = true
+  errorLista.value = ''
   try {
-    const { data } = await api.get('/api/gastos')
-    gastos.value = data
+    const { data } = await api.get('/api/gastos/en-curso')
+    caja.value = data.caja
+    gastos.value = data.gastos
+    total.value = data.total
+    puedeEliminar.value = data.puede_eliminar
+  } catch (e) {
+    errorLista.value = e.response?.data?.detail || 'No se pudieron cargar los gastos'
   } finally {
     loading.value = false
+  }
+}
+
+async function eliminar(g) {
+  if (!confirm(`¿Eliminar el gasto "${g.descripcion}" de ${formatQ(g.monto)}?`)) return
+  errorLista.value = ''
+  eliminandoId.value = g.id
+  try {
+    await api.delete(`/api/gastos/${g.id}`)
+    await cargar()
+  } catch (e) {
+    errorLista.value = e.response?.data?.detail || 'No se pudo eliminar el gasto'
+  } finally {
+    eliminandoId.value = null
   }
 }
 

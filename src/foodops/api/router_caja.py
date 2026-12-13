@@ -1002,6 +1002,75 @@ def listar_gastos(
         session.close()
 
 
+@router.get("/gastos/en-curso")
+def listar_gastos_caja_en_curso(
+    punto_id: Optional[int] = Query(default=None),
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)),
+):
+    """Gastos de la caja en curso de la tienda: la abierta (aunque sea de un
+    día anterior, ahí se guardan los gastos) o, sin abierta, la de hoy ya
+    cerrada. Es lo que muestra la pantalla de Gastos: antes pedía
+    GET /api/gastos sin filtro y salían los gastos de todos los días
+    (2026-12-13). puede_eliminar: solo con la caja abierta."""
+    pid = _resolve_punto_id(current_user, punto_id)
+    if pid is None:
+        raise HTTPException(status_code=400, detail="Elige una tienda")
+    session = Session()
+    try:
+        caja = _caja_en_curso(session, pid)
+        if caja is None:
+            return {"caja": None, "gastos": [], "total": 0.0, "puede_eliminar": False}
+        gastos = session.execute(
+            select(Gasto).where(Gasto.caja_id == caja.id).order_by(Gasto.created_at.desc(), Gasto.id.desc())
+        ).scalars().all()
+        return {
+            "caja": {"id": caja.id, "fecha": str(caja.fecha), "estado": caja.estado},
+            "gastos": [_gasto_dict(g) for g in gastos],
+            "total": float(sum((Decimal(str(g.monto)) for g in gastos), Decimal("0"))),
+            "puede_eliminar": caja.estado == "abierta",
+        }
+    finally:
+        session.close()
+
+
+@router.delete("/gastos/{gasto_id}")
+def eliminar_gasto(
+    gasto_id: int,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_TIENDA)),
+):
+    """Elimina un gasto registrado por error, solo mientras su caja siga
+    abierta (409 si ya se cerró: el cierre guardó su foto). La auditoría
+    ELIMINAR_GASTO guarda todos sus datos. No hay edición: se elimina y se
+    registra de nuevo (pedido de Centro, 2026-12-13)."""
+    session = Session()
+    try:
+        gasto = session.get(Gasto, gasto_id, with_for_update=True)
+        if gasto is None:
+            raise HTTPException(status_code=404, detail="Gasto no encontrado")
+        exigir_acceso_a_punto(current_user, gasto.punto_id)
+        caja = session.get(CajaDiaria, gasto.caja_id, with_for_update=True)
+        if caja is None or caja.estado != "abierta":
+            raise HTTPException(status_code=409, detail="La caja de este gasto ya está cerrada: no se puede eliminar")
+        detalle = {"antes": _gasto_dict(gasto)}
+        session.delete(gasto)
+        registrar_auditoria(
+            session,
+            accion="ELIMINAR_GASTO",
+            entidad="gasto",
+            entidad_id=gasto_id,
+            usuario_id=current_user.user_id,
+            punto_id=gasto.punto_id,
+            detalle=detalle,
+        )
+        session.commit()
+        return {"id": gasto_id, "eliminado": True}
+    except HTTPException:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 # ---------------------------------------------------------------------------
 # Desperdicios
 # ---------------------------------------------------------------------------
