@@ -7,6 +7,11 @@
         <span class="text-sm text-gray-400">{{ ordenes.length }} orden(es) activa(s)</span>
       </div>
       <div class="flex items-center gap-4">
+        <!-- Usuario en sesión (Cocina no usa la barra de navegación). -->
+        <span v-if="auth.user" class="text-sm font-bold bg-gray-700 px-3 py-1 rounded-full truncate max-w-[10rem]"
+          :title="auth.user.nombre_completo || auth.user.username">
+          👤 {{ auth.user.username }}
+        </span>
         <span class="text-lg font-mono">{{ horaActual }}</span>
         <span class="flex items-center gap-1.5 text-sm" :class="conectado ? 'text-green-400' : 'text-red-400'">
           <span class="w-2 h-2 rounded-full animate-pulse" :class="conectado ? 'bg-green-400' : 'bg-red-400'"></span>

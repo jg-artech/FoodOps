@@ -32,6 +32,13 @@
 
       <!-- Siempre visible, en una sola línea -->
       <div class="ml-auto flex items-center gap-3 min-w-0 text-sm whitespace-nowrap">
+        <!-- Usuario en sesión, siempre visible (pedido de Centro, 2026-12-13):
+             a veces no se sabía con qué usuario estaba abierta la pantalla. -->
+        <span v-if="auth.user" class="flex items-center gap-1 min-w-0 max-w-[10rem] min-[1440px]:max-w-[14rem] bg-white/15 rounded-full px-3 py-1"
+          :title="tituloUsuario">
+          <span aria-hidden="true">👤</span>
+          <span class="font-bold truncate">{{ auth.user.username }}</span>
+        </span>
         <SelectorTienda />
         <button @click="handleLogout" :title="'Cerrar sesión de ' + (auth.user?.username || '')"
           class="hidden min-[1440px]:inline-block bg-white text-orange-500 px-3 py-1 rounded font-medium hover:bg-orange-50">
@@ -78,6 +85,12 @@ import { ROLES_ADMINISTRAR_PERSONAL_COCINA, ROLES_CAJA, ROLES_CONFIRMAR_COBRO, R
 
 const auth = useAuthStore()
 const router = useRouter()
+
+const tituloUsuario = computed(() => {
+  const u = auth.user
+  if (!u) return ''
+  return [u.nombre_completo || u.username, u.rol, u.punto_nombre].filter(Boolean).join(' · ')
+})
 const route = useRoute()
 
 // auth.user.rol viene del JWT en minúsculas (ver TokenData/UserRol.value en el
