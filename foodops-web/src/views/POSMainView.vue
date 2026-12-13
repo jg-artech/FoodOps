@@ -78,16 +78,17 @@ const horaActual = ref('')
 let clockTimer = null
 let pollTimer = null
 
+// Órdenes de hoy sin canceladas (como el Dashboard, 46a4b03).
+const ordenesValidas = computed(() => ordenes.value.filter(o => o.estado !== 'cancelado'))
+
 const stats = computed(() => ({
   pendiente: ordenes.value.filter(o => o.estado === 'pendiente').length,
   preparando: ordenes.value.filter(o => o.estado === 'preparando').length,
   listo: ordenes.value.filter(o => o.estado === 'listo').length,
-  total: ordenes.value.length,
+  total: ordenesValidas.value.length,
 }))
 
-const totalVentas = computed(() =>
-  ordenes.value.filter(o => o.estado !== 'cancelado').reduce((acc, o) => acc + o.total, 0)
-)
+const totalVentas = computed(() => ordenesValidas.value.reduce((acc, o) => acc + o.total, 0))
 
 function actualizarHora() {
   horaActual.value = new Date().toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' })
@@ -95,7 +96,9 @@ function actualizarHora() {
 
 async function fetchOrdenes() {
   try {
-    const { data } = await api.get('/api/ordenes/')
+    // periodo=hoy: sin él, el listado no filtra por fecha (desde 2026-12-02) y
+    // aquí se contaban y sumaban las órdenes de todos los días.
+    const { data } = await api.get('/api/ordenes/', { params: { periodo: 'hoy' } })
     ordenes.value = data
   } catch {}
 }
