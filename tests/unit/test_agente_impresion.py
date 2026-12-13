@@ -428,6 +428,74 @@ def test_agente_imprime_ticket_vuelto_y_reporta_ok():
     assert api.reportes[0] == (9, "ok", None)
 
 
+# ---------------------------------------------------------------------------
+# Un solo papel por orden con el detalle de Cocina (2026-12-13)
+# ---------------------------------------------------------------------------
+
+_COMBO = {
+    "producto": "Combo Familiar (7UP 1.75L, Arroz con Verduras (porción))",
+    "producto_base": "Combo Familiar", "cantidad": 1, "precio_unitario": 95.0, "tipo": "producto",
+    "componentes": [{"nombre": "Pollo Entero", "cantidad": "1"}, {"nombre": "Jalapeño", "cantidad": "1.5"},
+                    {"nombre": "Arroz con Verduras", "cantidad": "1"}],
+}
+_ORDEN_COMBO = {**ORDEN, "items": [_COMBO]}
+
+
+def test_ticket_detalla_componentes_bajo_el_producto():
+    texto = escpos.ticket({"orden": _ORDEN_COMBO}).decode("cp858")
+    assert "1x Combo Familiar" in texto and "Q95.00" in texto
+    assert "7UP 1.75L, Arroz" not in texto  # el nombre largo ya no sale
+    lineas = texto.split("\n")
+    i = next(n for n, l in enumerate(lineas) if "1x Combo Familiar" in l)
+    assert lineas[i + 1:i + 4] == ["    1 Pollo Entero", "   1.5 Jalapeño", "    1 Arroz con Verduras"]
+
+
+def test_ticket_sin_componentes_queda_como_antes():
+    sin = {k: v for k, v in _COMBO.items() if k not in ("producto_base", "componentes")}
+    vacio = {**_COMBO, "componentes": []}
+    base = escpos.ticket({"orden": {**ORDEN, "items": [sin]}})
+    assert escpos.ticket({"orden": {**ORDEN, "items": [vacio]}}) == base
+    assert "1x Combo Familiar (7UP 1.75L".encode("cp858") in base
+
+
+def test_componente_largo_respeta_el_ancho():
+    item = {**_COMBO, "componentes": [{"nombre": "x" * 80, "cantidad": "12"}]}
+    datos = escpos.ticket({"orden": {**ORDEN, "items": [item]}}, ancho=32)
+    for linea in datos.split(b"\n"):
+        assert len(bytes(b for b in linea if b >= 0x20)) <= 32 + 4
+
+
+def test_componente_no_permite_inyectar_comandos():
+    item = {**_COMBO, "componentes": [{"nombre": "X\x1bp\x00\x19\xfa", "cantidad": "1\x1b"}]}
+    assert escpos.PULSO_CAJON not in escpos.ticket({"orden": {**ORDEN, "items": [item]}})
+
+
+def test_ticket_vuelto_con_orden_es_el_ticket_detallado_con_leyenda():
+    payload = {"version": 1, "orden": _ORDEN_COMBO, "vuelto": _PAYLOAD_VUELTO["vuelto"]}
+    datos = escpos.ticket_vuelto(payload)
+    assert datos == escpos.ticket(payload)
+    texto = datos.decode("cp858")
+    assert texto.count("VUELTO: Q40.00") == 1 and "Pollo Entero" in texto
+    assert datos.count(escpos.CORTE_TOTAL) == 1  # un solo papel
+    assert escpos.PULSO_CAJON not in datos and "REIMPRESIÓN" not in texto
+
+
+def test_ticket_vuelto_con_orden_reimpreso_lo_dice():
+    payload = {"version": 1, "orden": _ORDEN_COMBO,
+               "vuelto": {**_PAYLOAD_VUELTO["vuelto"], "reimpresion": True}}
+    assert "REIMPRESIÓN" in escpos.ticket_vuelto(payload).decode("cp858")
+
+
+def test_agente_imprime_ticket_vuelto_con_orden_en_un_solo_envio():
+    payload = {"version": 1, "orden": _ORDEN_COMBO, "vuelto": _PAYLOAD_VUELTO["vuelto"]}
+    api = ApiMock([{"id": 11, "tipo": "ticket_vuelto", "payload": payload}])
+    imp = ImpresoraMock()
+    Agente(_config(), api, imp).ciclo()
+    assert len(imp.enviados) == 1
+    assert b"VUELTO: Q40.00" in imp.enviados[0] and b"Pollo Entero" in imp.enviados[0]
+    assert api.reportes[0] == (11, "ok", None)
+
+
 def test_tipo_desconocido_se_reporta_como_error_sin_imprimir():
     api = ApiMock([{"id": 5, "tipo": "comanda", "payload": {}}])
     imp = ImpresoraMock()
@@ -967,3 +1035,14 @@ def test_prueba_corte_vuelto_usa_el_ticket_de_vuelto_del_agente(capsys):
     assert escpos.PULSO_CAJON not in datos
     assert pc.main(["--vuelto", "--mostrar"]) == 0
 
+
+
+def test_prueba_corte_unico_es_un_solo_papel_con_detalle_y_vuelto():
+    from agente_impresion import prueba_corte as pc
+
+    datos = pc.datos_de_prueba(unico=True)
+    texto = datos.decode("cp858")
+    assert "1x Combo Familiar" in texto and "Frijoles Colorado" in texto
+    assert texto.count("VUELTO: Q5.00") == 1
+    assert datos.count(escpos.CORTE_TOTAL) == 1 and datos.endswith(FIN_DE_TICKET)
+    assert escpos.PULSO_CAJON not in datos

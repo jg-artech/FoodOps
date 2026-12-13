@@ -93,6 +93,21 @@ def _fecha_local(texto) -> str:
     return dt.strftime("%d/%m/%Y %H:%M")
 
 
+def _lineas_componentes(componentes: list, ancho: int) -> list[bytes]:
+    """'   1 Pollo Entero': sangría, cantidad a la derecha en 2 columnas y el
+    nombre; si no cabe, sigue debajo con la misma sangría."""
+    out = []
+    sangria = " " * 6
+    for c in componentes:
+        if not isinstance(c, dict):
+            continue
+        cant = _limpiar(c.get("cantidad"))[:4].rjust(2)
+        partes = _partir(c.get("nombre"), ancho - 6 - max(0, len(cant) - 2))
+        out.append(_linea(f"   {cant} {partes[0]}"))
+        out += [_linea(sangria + t) for t in partes[1:]]
+    return out
+
+
 def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Leña") -> bytes:
     """Mismo contenido que foodops-web/src/utils/ticket.js, en ESC/POS."""
     if not isinstance(payload, dict) or not isinstance(payload.get("orden"), dict):
@@ -106,7 +121,11 @@ def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Le
     out += [TAMANO_NORMAL]
     if o.get("punto_nombre"):
         out += [_linea(t) for t in _partir(o["punto_nombre"], ancho)]
-    out += [NEGRITA_OFF, _linea(_fecha_local(o.get("created_at"))), ALINEAR_IZQ, sep]
+    out += [NEGRITA_OFF, _linea(_fecha_local(o.get("created_at")))]
+    bloque_vuelto = payload.get("vuelto")
+    if isinstance(bloque_vuelto, dict) and bloque_vuelto.get("reimpresion"):
+        out += [NEGRITA_ON, _linea("REIMPRESIÓN"), NEGRITA_OFF]
+    out += [ALINEAR_IZQ, sep]
 
     out += [_linea(t) for t in _fila("Orden:", o.get("numero_orden") or "", ancho)]
     # El nombre va siempre (también "para llevar"), en negrita y doble alto,
@@ -127,12 +146,19 @@ def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Le
             subtotal = float(i.get("cantidad") or 0) * float(i.get("precio_unitario") or 0)
         except (TypeError, ValueError):
             subtotal = 0
+        componentes = i.get("componentes") if isinstance(i.get("componentes"), list) else None
         # El cargo de entrega va sin "1x": no es un producto.
         if i.get("tipo") == "entrega":
             etiqueta = str(i.get("producto") or "Cargo de entrega")
+        elif componentes and i.get("producto_base"):
+            etiqueta = f"{i.get('cantidad')}x {i.get('producto_base')}"
         else:
             etiqueta = f"{i.get('cantidad')}x {i.get('producto')}"
         out += [_linea(t) for t in _fila(etiqueta, _q(subtotal), ancho)]
+        if componentes and i.get("producto_base"):
+            # Detalle como en la tarjeta de Cocina: fijos de la receta y
+            # elecciones del cliente, con la cantidad de toda la línea.
+            out += _lineas_componentes(componentes, ancho)
         if i.get("especiales"):
             out += [_linea("  > " + t) for t in _partir(i["especiales"], ancho - 4)]
     out += [sep]
@@ -160,7 +186,6 @@ def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Le
     out += [sep, ALINEAR_CENTRO, _linea("¡Gracias por su compra!"), ALINEAR_IZQ]
     # Leyenda de vuelto: solo si el payload trae el bloque "vuelto" (junto a
     # "orden") con su monto. Sin ese bloque el ticket queda como siempre.
-    bloque_vuelto = payload.get("vuelto")
     if isinstance(bloque_vuelto, dict) and bloque_vuelto.get("vuelto") is not None:
         out += [ALINEAR_CENTRO, NEGRITA_ON, DOBLE_ALTO]
         out += [_linea(t) for t in _partir(f"VUELTO: {_q(bloque_vuelto['vuelto'])}", ancho)]
@@ -172,9 +197,15 @@ def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Le
 def ticket_vuelto(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Leña") -> bytes:
     """Ticket de vuelto (migración 019): lo imprime el cajero al confirmar la
     entrega del vendedor y va con el vuelto de la orden hasta el cliente.
-    No abre el cajón; avanza y corta como el ticket de venta."""
+    Si el payload trae "orden", sale el ticket detallado con la leyenda
+    VUELTO (un solo papel). No abre el cajón; avanza y corta como el ticket
+    de venta."""
     if not isinstance(payload, dict) or not isinstance(payload.get("vuelto"), dict):
         raise ValueError("Payload de ticket de vuelto inválido: se esperaba JSON con 'vuelto'")
+    # Desde 2026-12-13 el backend manda el detalle de la orden junto al
+    # vuelto: sale un solo papel, el ticket detallado con la leyenda VUELTO.
+    if isinstance(payload.get("orden"), dict):
+        return ticket(payload, ancho, nombre_negocio)
     v = payload["vuelto"]
     sep = _linea("-" * ancho)
     out = [INICIALIZAR, CANCELAR_MODO_CHINO, SELECCIONAR_CODE_PAGE]
