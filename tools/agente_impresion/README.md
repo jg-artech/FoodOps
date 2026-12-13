@@ -17,6 +17,13 @@ de la impresora, y el navegador no puede abrir un socket TCP crudo.
   ("Tipo de trabajo desconocido") y el vuelto queda pendiente de preparar
   en Caja. Actualizar `agente.py` y `escpos.py` en la PC de la tienda y
   probar el ticket de vuelto en papel antes de desplegar el backend 019.
+- Un solo papel por orden (2026-12-13): desde este cambio, el backend manda
+  el `ticket_vuelto` con la orden completa (`"orden"` y `"vuelto"`), y cada
+  producto trae `producto_base` y `componentes`, el detalle que muestra
+  Cocina. Este agente lo imprime como ticket detallado, con los componentes
+  bajo cada producto y "VUELTO: Q__" al final. Un agente anterior solo lee
+  `"vuelto"` y saca el ticket de vuelto chico, sin detalle: hay que
+  actualizar `escpos.py` en la tienda y probar con `--unico`.
 - El backend nunca manda HTML: el agente arma los bytes a partir del JSON.
 
 ## Configuración (solo variables de entorno)
@@ -114,10 +121,13 @@ Prueba física del corte de papel (sin backend ni token), desde `tools\`:
 python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --mostrar
 python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA>
 python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --sin-corte
+python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --unico
 ```
 
 El segundo imprime un ticket con los mismos bytes que el agente (termina en
-`1B 64 04 1D 56 00`); el tercero es el control, sin avance ni corte.
+`1B 64 04 1D 56 00`); el tercero es el control, sin avance ni corte. El
+cuarto imprime el ticket único de una orden con vuelto: Combo Familiar con
+sus componentes y "VUELTO: Q5.00", en un solo papel.
 
 ## Arranque automático en Windows (tarea programada)
 

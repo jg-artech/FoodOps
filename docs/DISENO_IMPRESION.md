@@ -381,7 +381,7 @@ Nuevo router, `router_impresion.py`, prefix `/api/impresion` (cruza caja y
 | Método | Ruta | Roles | Qué hace |
 |---|---|---|---|
 | `POST` | `/api/impresion/ticket` | `ROLES_IMPRESION_TICKET` (§2) | Body `{orden_id}`. Arma el `payload` JSON a partir de la orden (reutilizando lo que hoy arma `_orden_dict`), crea el trabajo `TICKET`. **Nunca** crea un trabajo `ABRIR_CAJON`: imprimir o reimprimir (botón manual, cualquier número de veces) no abre el cajón bajo ninguna circunstancia. **Desde la migración 019 el ticket de venta sale desde que se crea la orden, en cualquier método de pago**, también en efectivo con `estado_cobro = "pendiente_recibir"` (antes respondía 409 `PENDIENTE_RECIBIR`; ese código ya no existe). Único 409: **`IMPRIMIR_INACTIVA`** (`detail = {"codigo", "mensaje"}`; el frontend decide por `detail.codigo`): la tienda no tiene `impresora_activa` y el frontend cae a `window.print()` sin mostrar error. |
-| `PUT` (`router_entregas_efectivo.py`, fuera de este router) | `/api/caja/entregas-efectivo/{id}/confirmar` | `ROLES_CONFIRMAR_COBRO` (= `ROLES_ABRIR_CAJON`), nunca quien registró la entrega | **Migración 019.** Al confirmar una entrega por lote, sus órdenes pasan a `"cobrada"` y es **el único punto del sistema que crea el `ABRIR_CAJON` automático**: uno por entrega confirmada (`motivo="entrega_efectivo"`, `entrega_id`, índice único parcial `ux_trabajos_impresion_cajon_por_entrega`), solo con `cajon_activo`. En la misma confirmación, si la tienda tiene `impresora_activa`, encola un `TICKET` (el ticket detallado, mismo payload que la reimpresión, ya con el cobro confirmado) por **cada** orden del lote, con o sin vuelto, para que quien prepara la orden lo tenga antes de que esté lista, y además un `TICKET_VUELTO` por cada orden con vuelto > 0 (las órdenes con vuelto sacan dos papeles). Sin impresora activa no encola ninguno: la orden queda con su botón de reimprimir. Cada trabajo va en su propio SAVEPOINT: si alguno falla, la confirmación se guarda igual y la auditoría `CONFIRMAR_ENTREGA_EFECTIVO` lista los creados en `tickets_orden` y `tickets_vuelto`. Al registrar la entrega no se encola nada. `POST /api/ordenes/{id}/confirmar-cobro` responde 409 para toda orden en efectivo: el efectivo ya no se confirma por orden. |
+| `PUT` (`router_entregas_efectivo.py`, fuera de este router) | `/api/caja/entregas-efectivo/{id}/confirmar` | `ROLES_CONFIRMAR_COBRO` (= `ROLES_ABRIR_CAJON`), nunca quien registró la entrega | **Migración 019.** Al confirmar una entrega por lote, sus órdenes pasan a `"cobrada"` y es **el único punto del sistema que crea el `ABRIR_CAJON` automático**: uno por entrega confirmada (`motivo="entrega_efectivo"`, `entrega_id`, índice único parcial `ux_trabajos_impresion_cajon_por_entrega`), solo con `cajon_activo`. En la misma confirmación, si la tienda tiene `impresora_activa`, encola **un solo papel por orden**, ya con el cobro confirmado, para que quien prepara la orden lo tenga antes de que esté lista (pedido de Centro, 2026-12-13; antes las órdenes con vuelto sacaban dos papeles): un `TICKET_VUELTO` con el ticket detallado y el vuelto si la orden tiene vuelto > 0, o un `TICKET` (el ticket detallado, mismo payload que la reimpresión) si no. Sin impresora activa no encola ninguno: la orden queda con su botón de reimprimir. Cada trabajo va en su propio SAVEPOINT: si alguno falla, la confirmación se guarda igual y la auditoría `CONFIRMAR_ENTREGA_EFECTIVO` lista los creados en `tickets_orden` y `tickets_vuelto`. Al registrar la entrega no se encola nada. `POST /api/ordenes/{id}/confirmar-cobro` responde 409 para toda orden en efectivo: el efectivo ya no se confirma por orden. |
 | `POST` | `/api/caja/vueltos/{orden_id}/reintentar` | `ROLES_CONFIRMAR_COBRO` | Solo si `vuelto_estado` es null y no hay un `TICKET_VUELTO` de esa orden en `pendiente` o `imprimiendo` (409). Crea un trabajo nuevo; con `ok` del agente el vuelto queda `preparado`. Sin `impresora_activa`, 409 (se marca a mano). Auditoría `REINTENTAR_TICKET_VUELTO`. |
 | `POST` | `/api/caja/vueltos/{orden_id}/reimprimir` | `ROLES_CONFIRMAR_COBRO` | Solo si `vuelto_estado = "preparado"`. Crea un `TICKET_VUELTO` con `reimpresion = true` (sale "REIMPRESIÓN"); no cambia el estado. Auditoría `REIMPRIMIR_TICKET_VUELTO` con `reimpreso`. |
 | `PUT` | `/api/caja/vueltos/{orden_id}/preparado-manual` | `ROLES_CONFIRMAR_COBRO` | Tienda **sin** `impresora_activa`: el cajero marca el vuelto `preparado_manual` (auditado). No usa `window.print()`. Con impresora activa responde 409. |
@@ -397,13 +397,34 @@ Desde la migración 019 esto ya no es una excepción: el ticket de venta sale
 al crear la orden en todas las tiendas. El ticket de vuelto nunca usa
 `window.print()`: sin agente, el cajero marca el vuelto preparado a mano.
 
+**Detalle de componentes en el ticket (2026-12-13).** `payload_ticket()`
+agrega a cada item de producto `producto_base` (el nombre sin las
+elecciones) y `componentes` (`[{nombre, cantidad}]`): primero los fijos de
+la receta (`elegible = false`, en orden de `producto_componentes.id`),
+luego las elecciones del cliente, con la cantidad de toda la línea. Es lo
+mismo que muestra la tarjeta de Cocina (`KitchenTicket.vue`): el producto
+se busca por nombre exacto entre los activos del menú. Si no se encuentra
+(producto desactivado o renombrado) y en el cargo de entrega, el item va sin
+esos campos y el ticket imprime el nombre completo, como antes. El campo
+`producto` no cambia. `escpos.ticket()` imprime `1x Combo Familiar   Q95.00`
+y debajo cada componente con su cantidad. El ticket del navegador
+(`ticket.js`) no cambió.
+
 **Ticket de vuelto (`tipo = "ticket_vuelto"`, migración 019).** Lo arma
-`payload_ticket_vuelto()` (`domain/impresion.py`):
-`{"version": 1, "vuelto": {orden_id, numero_orden, cliente_nombre,
-punto_nombre, vendedor_nombre, total, recibido, vuelto, reimpresion,
-creado_at}}`; `vuelto` es `ordenes.vuelto_monto`, la copia fija del vuelto
-tomada al confirmar la entrega. El agente lo imprime con
-`escpos.ticket_vuelto()` (CP858, avance y corte, **sin** pulso de cajón).
+`payload_ticket_detallado_con_vuelto()` (`domain/impresion.py`): el
+payload del ticket detallado (`"orden"`, igual que `payload_ticket()`) más
+el bloque `"vuelto": {orden_id, numero_orden, cliente_nombre, punto_nombre,
+vendedor_nombre, total, recibido, vuelto, reimpresion, creado_at}` de
+`payload_ticket_vuelto()`; `vuelto` es `ordenes.vuelto_monto`, la copia
+fija del vuelto tomada al confirmar la entrega. El agente lo imprime con
+`escpos.ticket_vuelto()` (CP858, avance y corte, **sin** pulso de cajón):
+si el payload trae `"orden"`, sale el ticket detallado con "VUELTO: Q__"
+grande al final y "REIMPRESIÓN" si corresponde, **en un solo papel**; sin
+`"orden"` (un trabajo anterior al cambio), el ticket de vuelto chico de
+siempre. Un agente anterior al cambio solo lee `"vuelto"` e imprime el
+ticket chico, sin detalle: actualizar `escpos.py` en la tienda y probar con
+`python -m agente_impresion.prueba_corte --ip <IP_IMPRESORA> --unico`.
+Reintentar y reimprimir el vuelto desde Caja usan el mismo ticket único.
 Cuando el agente reporta `ok` de un ticket que no es reimpresión, el vuelto
 pasa a `vuelto_estado = "preparado"` (auditoría `VUELTO_PREPARADO`). Si el
 agente reporta `error`, o el trabajo sigue en cola, el vuelto queda sin
