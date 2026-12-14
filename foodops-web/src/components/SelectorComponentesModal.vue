@@ -86,7 +86,7 @@
           Cancelar
         </button>
         <button type="button" @click="confirmar" class="flex-1 min-h-11 bg-orange-500 hover:bg-orange-600 text-white font-bold rounded-xl">
-          Confirmar
+          {{ textoConfirmar }}
         </button>
       </div>
     </div>
@@ -96,6 +96,7 @@
 <script setup>
 import { formatQ } from '@/utils/moneda.js'
 import { reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import { repartirSeleccion } from '@/utils/carrito.js'
 
 const props = defineProps({
   nombre: { type: String, required: true },
@@ -106,6 +107,11 @@ const props = defineProps({
   // max > 1 -> checkboxes múltiples, tope max, mínimo min al confirmar
   grupos: { type: Array, required: true },
   fijos: { type: Array, default: () => [] },
+  // Para editar una línea del carrito: lo que ya se había elegido
+  // (componentesSeleccionados, con item_id repetido si se eligió 2 veces).
+  // null = valores por defecto, como al agregar.
+  seleccionInicial: { type: Array, default: null },
+  textoConfirmar: { type: String, default: 'Confirmar' },
 })
 const emit = defineEmits(['confirmar', 'cancelar'])
 
@@ -126,6 +132,8 @@ const seleccionMulti = reactive({})
 function inicializar() {
   for (const k of Object.keys(seleccionRadio)) delete seleccionRadio[k]
   for (const k of Object.keys(seleccionMulti)) delete seleccionMulti[k]
+  for (const k of Object.keys(seleccionCheckbox)) delete seleccionCheckbox[k]
+  if (props.seleccionInicial) return inicializarDesde(props.seleccionInicial)
   gruposRadio.value.forEach((g) => {
     seleccionRadio[g.gi] = g.items[0]?.item_id ?? null
   })
@@ -135,6 +143,16 @@ function inicializar() {
   gruposMulti.value.forEach((g) => {
     seleccionMulti[g.gi] = []
   })
+}
+
+// Marca lo ya elegido (ver repartirSeleccion en utils/carrito.js).
+function inicializarDesde(seleccion) {
+  const { radio, checkbox, multi } = repartirSeleccion({
+    gruposRadio: gruposRadio.value, gruposCheckbox: gruposCheckbox.value, gruposMulti: gruposMulti.value,
+  }, seleccion)
+  Object.assign(seleccionRadio, radio)
+  Object.assign(seleccionCheckbox, checkbox)
+  Object.assign(seleccionMulti, multi)
 }
 watch(() => props.grupos, inicializar, { immediate: true })
 

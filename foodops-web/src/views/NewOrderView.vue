@@ -125,15 +125,25 @@
         </div>
         <hr class="mb-3">
 
-        <!-- Items del carrito agrupados -->
-        <div class="space-y-1">
-          <div v-for="entry in cart" :key="entry.cartKey" class="flex items-center justify-between text-sm">
-            <div class="flex items-center gap-2">
-              <button @click="quitarCartEntry(entry.cartKey)"
-                class="w-5 h-5 rounded-full bg-red-100 hover:bg-red-200 text-red-600 text-xs font-bold flex items-center justify-center">−</button>
-              <span class="text-gray-700">{{ entry.cantidad }}x {{ entry.nombre }}</span>
+        <!-- Items del carrito: cantidad con − y +, y "Cambiar" para corregir lo
+             elegido de un combo sin agregar otra línea (pedido de Centro, 2026-12-13). -->
+        <div class="divide-y divide-gray-100">
+          <div v-for="entry in cart" :key="entry.cartKey" class="flex items-center gap-3 py-2 text-sm">
+            <div class="flex items-center gap-1 shrink-0">
+              <button @click="quitarCartEntry(entry.cartKey)" :aria-label="'Quitar uno de ' + entry.nombre"
+                class="w-9 h-9 rounded-full bg-red-100 hover:bg-red-200 text-red-600 text-lg font-bold flex items-center justify-center">−</button>
+              <span class="w-6 text-center font-bold text-gray-800">{{ entry.cantidad }}</span>
+              <button @click="entry.cantidad++" :aria-label="'Agregar otro ' + entry.nombre"
+                class="w-9 h-9 rounded-full bg-orange-100 hover:bg-orange-200 text-orange-600 text-lg font-bold flex items-center justify-center">+</button>
             </div>
-            <span class="font-semibold text-gray-700">{{ formatQ(entry.cantidad * entry.precio) }}</span>
+            <div class="min-w-0 flex-1">
+              <p class="text-gray-700">{{ entry.nombre }}</p>
+              <button v-if="puedeCambiarEleccion(entry)" @click="editarCartEntry(entry)"
+                class="mt-1 text-xs font-semibold text-orange-600 border border-orange-300 hover:bg-orange-50 rounded-lg px-2 py-1">
+                ✏️ Cambiar
+              </button>
+            </div>
+            <span class="font-semibold text-gray-700 shrink-0">{{ formatQ(entry.cantidad * entry.precio) }}</span>
           </div>
         </div>
         <template v-if="esDomicilio">
@@ -172,7 +182,7 @@
 
       <div class="flex gap-3">
         <button @click="step = 2" class="flex-1 border border-gray-300 text-gray-600 font-semibold py-3 rounded-xl hover:bg-gray-50">
-          ← Editar
+          ← Agregar productos
         </button>
         <button @click="step = 4" :disabled="!!avisoCargo"
           class="flex-1 bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 rounded-xl transition disabled:opacity-40">
@@ -329,8 +339,10 @@
       :precio="selectorModal.item?.precio"
       :grupos="selectorModal.grupos"
       :fijos="selectorModal.fijos"
+      :seleccion-inicial="selectorModal.editandoKey ? selectorModal.seleccionInicial : null"
+      :texto-confirmar="selectorModal.editandoKey ? 'Guardar cambios' : 'Confirmar'"
       @confirmar="onSeleccionConfirmada"
-      @cancelar="selectorModal.visible = false"
+      @cancelar="cerrarSelector"
     />
   </div>
 </template>
@@ -343,6 +355,7 @@ import { useAuthStore } from '@/store/index'
 import { getMenu, getCategorias, cargarMenu, cargarCategorias, estadoMenu, ordenarPorPrecio } from '@/data/menu.js'
 import PiezaModal from '@/components/PiezaModal.vue'
 import SelectorComponentesModal from '@/components/SelectorComponentesModal.vue'
+import { agregarEntrada, armarEntrada, reemplazarEntrada } from '@/utils/carrito.js'
 import api from '@/services/api'
 import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 import { useImpresionTicket } from '@/utils/impresionTicket.js'
@@ -502,6 +515,9 @@ const selectorModal = reactive({
   tipoPieza: null,
   grupos: [],
   fijos: [],
+  // Al editar una línea del carrito: su cartKey y lo que ya tenía elegido.
+  editandoKey: null,
+  seleccionInicial: [],
 })
 
 // Agrupa los componentes elegible=true de una receta usando el grupo_elegible
@@ -657,40 +673,45 @@ function procesarSeleccionOAgregar(item, tipoPieza) {
 }
 
 function onSeleccionConfirmada(seleccionados) {
-  selectorModal.visible = false
-  agregarAlCarrito(selectorModal.item, selectorModal.tipoPieza, seleccionados)
+  const editandoKey = selectorModal.editandoKey
+  cerrarSelector()
+  if (editandoKey) reemplazarEnCarrito(editandoKey, selectorModal.item, selectorModal.tipoPieza, seleccionados)
+  else agregarAlCarrito(selectorModal.item, selectorModal.tipoPieza, seleccionados)
 }
 
-// Agrupa componentesSeleccionados (que puede traer el mismo item_id repetido,
-// p.ej. 2x Arroz de las guarniciones de un combo) en "2x Arroz con Verduras"
-// en vez de listar el nombre duplicado.
-function etiquetaComponentesElegidos(componentesSeleccionados) {
-  const conteo = new Map()
-  for (const c of componentesSeleccionados) {
-    conteo.set(c.item_id, { nombre: c.nombre, cantidad: (conteo.get(c.item_id)?.cantidad || 0) + 1 })
-  }
-  return [...conteo.values()].map(({ nombre, cantidad }) => (cantidad > 1 ? `${cantidad}x ${nombre}` : nombre))
+function cerrarSelector() {
+  selectorModal.visible = false
+  selectorModal.editandoKey = null
+  selectorModal.seleccionInicial = []
+}
+
+// "Cambiar" solo en productos con opciones para elegir (combos, ¼ Pollo...).
+function puedeCambiarEleccion(entry) {
+  return agruparElegibles(recetas.value[entry.id] || []).length > 0
+}
+
+// Abre el selector con lo que la línea ya tenía elegido.
+function editarCartEntry(entry) {
+  const item = menuItems.find((m) => m.id === entry.id)
+  if (!item) return
+  const receta = recetas.value[item.id] || []
+  selectorModal.item = item
+  selectorModal.tipoPieza = entry.tipoPieza
+  selectorModal.grupos = agruparElegibles(receta)
+  selectorModal.fijos = receta.filter((c) => !c.elegible)
+  selectorModal.editandoKey = entry.cartKey
+  selectorModal.seleccionInicial = entry.componentesSeleccionados || []
+  selectorModal.visible = true
+}
+
+// Cambia lo elegido de toda la línea (todas sus unidades), en el mismo lugar
+// del carrito; si queda igual a otra línea, se suman en esa.
+function reemplazarEnCarrito(cartKeyAnterior, item, tipoPieza, componentesSeleccionados) {
+  cart.value = reemplazarEntrada(cart.value, cartKeyAnterior, armarEntrada(item, tipoPieza, componentesSeleccionados))
 }
 
 function agregarAlCarrito(item, tipoPieza, componentesSeleccionados) {
-  const sufijoPieza = tipoPieza ? `-${tipoPieza}` : ''
-  const sufijoElegidos = componentesSeleccionados.length
-    ? '-' + componentesSeleccionados.map((c) => c.item_id).sort((a, b) => a - b).join('.')
-    : ''
-  const cartKey = `item-${item.id}${sufijoPieza}${sufijoElegidos}`
-  const extra = [tipoPieza, ...etiquetaComponentesElegidos(componentesSeleccionados)].filter(Boolean).join(', ')
-  const nombre = extra ? `${item.nombre} (${extra})` : item.nombre
-
-  const existing = cart.value.find((i) => i.cartKey === cartKey)
-  if (existing) {
-    existing.cantidad++
-  } else {
-    cart.value.push({
-      cartKey, id: item.id, nombre, precio: item.precio, cantidad: 1,
-      tipoPieza: tipoPieza || null,
-      componentesSeleccionados,
-    })
-  }
+  cart.value = agregarEntrada(cart.value, armarEntrada(item, tipoPieza, componentesSeleccionados))
 }
 
 function quitarItem(item) {
