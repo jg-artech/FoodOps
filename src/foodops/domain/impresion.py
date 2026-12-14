@@ -170,6 +170,51 @@ def agregar_componentes(session, items: list) -> None:
         item["componentes"] = componentes
 
 
+def consolidar_items(items: list) -> list:
+    """Junta en una línea los productos repetidos (pedido de Centro,
+    2026-12-14): el mismo producto del menú al mismo precio, aunque las
+    elecciones sean distintas (dos Combo Familiar, uno con Pepsi y otro con
+    Mirinda), sale como "2x Combo Familiar" con la suma de la cantidad, del
+    subtotal y de cada componente, en el lugar de la primera línea. Con
+    elecciones distintas, "producto" pasa a ser el nombre base.
+
+    Lo que no está en el menú (sin producto_base) solo se junta con una línea
+    del mismo nombre y precio. El cargo de entrega y las líneas con
+    especiales propios no se juntan. Devuelve una lista nueva; los items de
+    entrada no cambian.
+    """
+    resultado: list = []
+    por_clave: dict = {}
+    for item in items:
+        if (item.get("tipo") or ITEM_TIPO_PRODUCTO) != ITEM_TIPO_PRODUCTO or item.get("especiales"):
+            resultado.append(item)
+            continue
+        base = item.get("producto_base")
+        clave = ("base", base, item.get("precio_unitario")) if base else (
+            "nombre", item.get("producto"), item.get("precio_unitario"))
+        previo = por_clave.get(clave)
+        if previo is None:
+            nuevo = dict(item)
+            if isinstance(item.get("componentes"), list):
+                nuevo["componentes"] = [dict(c) for c in item["componentes"]]
+            por_clave[clave] = nuevo
+            resultado.append(nuevo)
+            continue
+        previo["cantidad"] = (previo.get("cantidad") or 0) + (item.get("cantidad") or 0)
+        previo["subtotal"] = round(float(previo.get("subtotal") or 0) + float(item.get("subtotal") or 0), 2)
+        if base:
+            if previo.get("producto") != item.get("producto"):
+                previo["producto"] = base
+            componentes = previo.setdefault("componentes", [])
+            for c in item.get("componentes") or []:
+                igual = next((x for x in componentes if x["nombre"] == c["nombre"]), None)
+                if igual is None:
+                    componentes.append(dict(c))
+                else:
+                    igual["cantidad"] = _formato_cantidad(float(igual["cantidad"]) + float(c["cantidad"]))
+    return resultado
+
+
 def payload_ticket(session, orden: Orden, punto: PuntoVenta) -> dict:
     """JSON estructurado del ticket de venta para el agente, NUNCA HTML (§9.1).
 
@@ -191,8 +236,10 @@ def payload_ticket(session, orden: Orden, punto: PuntoVenta) -> dict:
     # Los datos fiscales (NIT) no van al ticket ni se guardan en la cola de
     # impresión: el ticket no es factura.
     orden_d.pop("datos_factura", None)
-    # Detalle de cada producto como en la tarjeta de Cocina (2026-12-13).
+    # Detalle de cada producto como en la tarjeta de Cocina (2026-12-13), con
+    # los productos repetidos en una sola línea (2026-12-14).
     agregar_componentes(session, orden_d["items"])
+    orden_d["items"] = consolidar_items(orden_d["items"])
     return {"version": 1, "orden": orden_d}
 
 

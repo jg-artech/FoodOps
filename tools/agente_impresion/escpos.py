@@ -134,10 +134,16 @@ def ticket(payload: dict, ancho: int = 42, nombre_negocio: str = "Asados a la Le
     out += [_linea(t) for t in _fila("Cliente:", o.get("cliente_nombre") or "", ancho)]
     out += [TAMANO_NORMAL, NEGRITA_OFF]
 
-    filas = _fila("Tipo:", "Domicilio" if o.get("es_domicilio") else "Para llevar", ancho)
     if o.get("es_domicilio"):
-        filas += _fila("Tel:", o.get("cliente_telefono") or "", ancho)
+        # Domicilio resaltado (pedido de Centro, 2026-12-14): negrita y doble
+        # alto, como el nombre del cliente, para verlo de un vistazo.
+        out += [NEGRITA_ON, DOBLE_ALTO]
+        out += [_linea(t) for t in _fila("Tipo:", "DOMICILIO", ancho)]
+        out += [TAMANO_NORMAL, NEGRITA_OFF]
+        filas = _fila("Tel:", o.get("cliente_telefono") or "", ancho)
         filas += _partir(o.get("cliente_direccion") or "", ancho)
+    else:
+        filas = _fila("Tipo:", "Para llevar", ancho)
     filas += _fila("Atendió:", o.get("tomada_por_nombre") or "", ancho)
     out += [_linea(t) for t in filas] + [sep]
 

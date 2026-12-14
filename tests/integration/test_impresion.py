@@ -1103,3 +1103,58 @@ def test_ticket_detalla_componentes_como_cocina(engine, ctx):
     finally:
         s.rollback()
         s.close()
+
+
+def test_ticket_junta_el_mismo_combo_con_elecciones_distintas(engine, ctx):
+    """Pedido de Centro (2026-12-14): dos líneas del mismo combo, con bebida
+    y guarniciones distintas, salen en el ticket como una sola línea con la
+    cantidad, el subtotal y los componentes sumados."""
+    from foodops.db.models_caja import ItemInventario
+    from foodops.db.models_stock import ProductoComponente, ProductoMenu
+    from foodops.domain.impresion import payload_ticket
+
+    sufijo = uuid.uuid4().hex[:8]
+    s = sessionmaker(bind=engine)()
+    try:
+        pollo = ItemInventario(nombre=f"Pollo Entero {sufijo}", tipo="insumo", unidad="unidad", orden_conteo=1)
+        s.add(pollo)
+        s.flush()
+        combo = ProductoMenu(nombre=f"Combo Familiar {sufijo}", precio=95, categoria="combos")
+        bebida = ProductoMenu(nombre=f"Agua {sufijo}", precio=10, categoria="bebidas")
+        s.add_all([combo, bebida])
+        s.flush()
+        s.add(ProductoComponente(producto_menu_id=combo.id, item_inventario_id=pollo.id, cantidad=1))
+        punto = s.get(PuntoVenta, ctx["tiendas"]["agente"])
+        orden = Orden(punto_id=punto.id, numero_orden=f"TEST-{sufijo}", metodo_pago=MetodoPago.EFECTIVO,
+                      total=315, estado=OrdenEstado.PENDIENTE, estado_cobro="pendiente_recibir")
+        s.add(orden)
+        s.flush()
+        con_pepsi = f"{combo.nombre} (Pepsi {sufijo}, Arroz {sufijo} (porción), Ensalada {sufijo} (porción))"
+        con_mirinda = f"{combo.nombre} (Mirinda {sufijo}, 2x Arroz {sufijo} (porción))"
+        s.add_all([
+            OrdenItem(orden_id=orden.id, producto=con_pepsi, cantidad=1, precio_unitario=95, subtotal=95),
+            OrdenItem(orden_id=orden.id, producto=bebida.nombre, cantidad=1, precio_unitario=10, subtotal=10),
+            OrdenItem(orden_id=orden.id, producto=con_mirinda, cantidad=2, precio_unitario=95, subtotal=190),
+            OrdenItem(orden_id=orden.id, producto=bebida.nombre, cantidad=1, precio_unitario=10, subtotal=10),
+            OrdenItem(orden_id=orden.id, producto="Cargo de entrega", cantidad=1, precio_unitario=10,
+                      subtotal=10, tipo="entrega"),
+        ])
+        s.flush()
+
+        items = payload_ticket(s, orden, punto)["orden"]["items"]
+        assert [(i["producto"], i["cantidad"], i["subtotal"]) for i in items] == [
+            (combo.nombre, 3, 285.0),
+            (bebida.nombre, 2, 20.0),
+            ("Cargo de entrega", 1, 10.0),
+        ]
+        assert items[0]["producto_base"] == combo.nombre
+        assert items[0]["componentes"] == [
+            {"nombre": f"Pollo Entero {sufijo}", "cantidad": "3"},
+            {"nombre": f"Pepsi {sufijo}", "cantidad": "1"},
+            {"nombre": f"Arroz {sufijo}", "cantidad": "5"},
+            {"nombre": f"Ensalada {sufijo}", "cantidad": "1"},
+            {"nombre": f"Mirinda {sufijo}", "cantidad": "2"},
+        ]
+    finally:
+        s.rollback()
+        s.close()

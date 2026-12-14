@@ -88,7 +88,9 @@ function buildTicketHtml(orden) {
   <hr>
   <div class="row"><span>Orden:</span><span class="bold">${escapeHtml(orden?.numero_orden)}</span></div>
   <div class="row bold big"><span>Cliente:</span><span class="item-name" style="text-align:right;padding:0 0 0 4px">${escapeHtml(orden?.cliente_nombre || '')}</span></div>
-  <div class="row"><span>Tipo:</span><span>${orden?.es_domicilio ? 'Domicilio' : 'Para llevar'}</span></div>
+  ${orden?.es_domicilio
+    ? '<div class="row bold big"><span>Tipo:</span><span>DOMICILIO</span></div>'
+    : '<div class="row"><span>Tipo:</span><span>Para llevar</span></div>'}
   ${bloqueCliente}
   <div class="row"><span>Atendió:</span><span>${escapeHtml(orden?.tomada_por_nombre || '')}</span></div>
   <hr>

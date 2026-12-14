@@ -1046,3 +1046,21 @@ def test_prueba_corte_unico_es_un_solo_papel_con_detalle_y_vuelto():
     assert texto.count("VUELTO: Q5.00") == 1
     assert datos.count(escpos.CORTE_TOTAL) == 1 and datos.endswith(FIN_DE_TICKET)
     assert escpos.PULSO_CAJON not in datos
+
+
+def test_ticket_resalta_domicilio_en_negrita_y_doble_alto():
+    datos = escpos.ticket({"orden": {**ORDEN, "es_domicilio": True}})
+    resaltado = escpos.NEGRITA_ON + escpos.DOBLE_ALTO
+    i = datos.index("DOMICILIO".encode("cp858"))
+    assert datos.rfind(resaltado, 0, i) > datos.rfind(escpos.TAMANO_NORMAL, 0, i)
+    lineas = datos.decode("cp858").split("\n")
+    fila = next(l for l in lineas if "DOMICILIO" in l)
+    assert fila.endswith("DOMICILIO") and "Tipo:" in fila
+    assert "Domicilio" not in datos.decode("cp858")
+
+
+def test_ticket_para_llevar_no_cambia():
+    datos = escpos.ticket({"orden": {**ORDEN, "es_domicilio": False}})
+    i = datos.index(b"Para llevar")
+    assert datos.rfind(escpos.DOBLE_ALTO, 0, i) < datos.rfind(escpos.TAMANO_NORMAL, 0, i)
+    assert b"DOMICILIO" not in datos
