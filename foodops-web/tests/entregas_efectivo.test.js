@@ -8,7 +8,8 @@ import {
   ROLES_CAJA, ROLES_CONFIRMAR_COBRO, ROLES_MARCAR_VUELTO_ENTREGADO, ROLES_SIN_COBRO_EFECTIVO, tieneRol,
 } from '../src/permisos.js'
 import {
-  estadoVuelto, hayDiferencia, montoVuelto, numeroCorto, puedeEntregarVuelto, sumaRecibido, sumaVuelto,
+  entregasPropias, estadoVuelto, filaPropia, hayDiferencia, montoVuelto, numeroCorto, puedeEntregarVuelto,
+  rechazosPorAtender, sumaRecibido, sumaVuelto,
 } from '../src/utils/entregasEfectivo.js'
 
 // El guard de router.js deja pasar solo si meta.roles incluye el rol.
@@ -83,4 +84,44 @@ test('diferencia: cero al centavo es al día', () => {
   assert.equal(hayDiferencia({ diferencia: 0.004 }), false)
   assert.equal(hayDiferencia({ diferencia: 10 }), true)
   assert.equal(hayDiferencia({ diferencia: -0.01 }), true)
+})
+
+
+// Efectivo en mano del responsable (también vende): la API de cajero trae
+// todo, la tarjeta solo lo suyo (2026-12-13, Centro veía el rechazo de
+// vendedor1 en la cuenta del responsable).
+const RESPONSABLE = 10
+const VENDEDOR1 = 11
+const ENTREGAS_CAJA = [
+  { id: 390, vendedor_id: VENDEDOR1, estado: 'rechazada', observacion: 'Dio 60 y chino puso 100', ordenes: [{ id: 619 }] },
+  { id: 385, vendedor_id: VENDEDOR1, estado: 'confirmada', observacion: null, ordenes: [{ id: 621 }] },
+  { id: 400, vendedor_id: RESPONSABLE, estado: 'confirmada', observacion: null, ordenes: [{ id: 700 }] },
+]
+
+test('la tarjeta del responsable muestra solo sus entregas y su fila', () => {
+  assert.deepEqual(entregasPropias(ENTREGAS_CAJA, RESPONSABLE).map((e) => e.id), [400])
+  assert.deepEqual(entregasPropias(ENTREGAS_CAJA, VENDEDOR1).map((e) => e.id), [390, 385])
+  const filas = [
+    { vendedor_id: VENDEDOR1, entregado_confirmado: 14650 },
+    { vendedor_id: RESPONSABLE, entregado_confirmado: 300 },
+  ]
+  assert.equal(filaPropia(filas, RESPONSABLE).entregado_confirmado, 300)
+  assert.equal(filaPropia(filas, 99), null, 'sin fila propia, la tarjeta va en cero')
+})
+
+test('sin user_id se confía en la API, que al vendedor ya le filtra', () => {
+  assert.equal(entregasPropias(ENTREGAS_CAJA, null).length, 3)
+  assert.equal(filaPropia([{ vendedor_id: 1 }], null).vendedor_id, 1)
+  assert.equal(filaPropia([{ vendedor_id: 1 }, { vendedor_id: 2 }], null), null)
+})
+
+test('el aviso de rechazo sale mientras sus órdenes siguen por entregar', () => {
+  assert.deepEqual(rechazosPorAtender(ENTREGAS_CAJA, [{ id: 619 }]).map((e) => e.id), [390])
+})
+
+test('un rechazo ya atendido (reentregado o cancelado) no sale en rojo', () => {
+  // Orden 619: se canceló desde Cocina; ya no está por entregar.
+  assert.deepEqual(rechazosPorAtender(ENTREGAS_CAJA, []), [])
+  assert.deepEqual(rechazosPorAtender(ENTREGAS_CAJA, [{ id: 700 }]), [])
+  assert.deepEqual(rechazosPorAtender(undefined, undefined), [])
 })

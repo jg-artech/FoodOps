@@ -53,11 +53,12 @@
     </button>
 
     <!-- Mis entregas de esta caja: se pliegan para que la tarjeta no crezca
-         con el día (pedido de Centro, 2026-12-13). El aviso de rechazo se ve
-         siempre. -->
+         con el día (pedido de Centro, 2026-12-13). El aviso de rechazo sale
+         mientras alguna de sus órdenes siga por entregar; después queda en
+         la lista. -->
     <ul v-if="rechazadas.length" class="mt-3 space-y-1 text-xs">
       <li v-for="e in rechazadas" :key="`obs-${e.id}`" class="text-red-600">
-        Rechazada a las {{ hora(e.confirmado_at) }}: {{ e.observacion }}. Sus órdenes volvieron a tu lista.
+        Rechazada a las {{ hora(e.confirmado_at) }}<template v-if="e.observacion">: {{ e.observacion }}</template>. Sus órdenes volvieron a tu lista.
       </li>
     </ul>
     <template v-if="entregas.length">
@@ -67,10 +68,13 @@
         <span class="font-semibold text-green-700">{{ verDetalle ? 'Ocultar ▲' : 'Ver ▼' }}</span>
       </button>
       <ul v-if="verDetalle" class="mt-2 space-y-1 text-xs">
-        <li v-for="e in entregas" :key="e.id" class="flex items-center justify-between gap-2">
-          <span class="text-gray-500">{{ hora(e.created_at) }} · {{ e.ordenes.length }} orden(es)</span>
-          <span class="font-semibold text-gray-700">{{ formatQ(e.monto_declarado) }}</span>
-          <span class="px-2 py-0.5 rounded-full font-bold" :class="claseEstado(e.estado)">{{ etiquetaEstado(e.estado) }}</span>
+        <li v-for="e in entregas" :key="e.id">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-gray-500">{{ hora(e.created_at) }} · {{ e.ordenes.length }} orden(es)</span>
+            <span class="font-semibold text-gray-700">{{ formatQ(e.monto_declarado) }}</span>
+            <span class="px-2 py-0.5 rounded-full font-bold" :class="claseEstado(e.estado)">{{ etiquetaEstado(e.estado) }}</span>
+          </div>
+          <p v-if="e.estado === 'rechazada' && e.observacion" class="text-red-600 mt-0.5">{{ e.observacion }}</p>
         </li>
       </ul>
     </template>
@@ -100,10 +104,14 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import api from '@/services/api'
+import { useAuthStore } from '@/store/index'
 import { formatQ } from '@/utils/moneda.js'
 import {
-  claseEstado, etiquetaEstado, hora, numeroCorto, sumaRecibido, sumaVuelto,
+  claseEstado, entregasPropias, etiquetaEstado, filaPropia, hora, numeroCorto, rechazosPorAtender,
+  sumaRecibido, sumaVuelto,
 } from '@/utils/entregasEfectivo.js'
+
+const auth = useAuthStore()
 
 const VACIA = { entregado_confirmado: 0, pendiente_confirmar: 0, en_mano: 0 }
 
@@ -112,7 +120,7 @@ const fila = ref({ ...VACIA })
 const ordenes = ref([])
 const entregas = ref([])
 const elegidas = ref([])
-const rechazadas = computed(() => entregas.value.filter((e) => e.estado === 'rechazada' && e.observacion))
+const rechazadas = computed(() => rechazosPorAtender(entregas.value, ordenes.value))
 const cajaAbierta = computed(() => caja.value?.estado === 'abierta')
 const enMano = computed(() => sumaRecibido(ordenes.value))
 const seleccion = computed(() => ordenes.value.filter((o) => elegidas.value.includes(o.id)))
@@ -144,8 +152,9 @@ async function cargar() {
       api.get('/api/caja/entregas-efectivo'),
     ])
     caja.value = efectivo.data.caja
-    // El vendedor solo recibe su propia fila.
-    fila.value = efectivo.data.vendedores[0] || { ...VACIA }
+    // Solo lo del usuario conectado: al cajero la API le da todos.
+    const userId = auth.user?.user_id ?? null
+    fila.value = filaPropia(efectivo.data.vendedores, userId) || { ...VACIA }
     const antes = new Set(ordenes.value.map((o) => o.id))
     ordenes.value = porEntregar.data.ordenes
     // Las órdenes nuevas entran marcadas; las que ya estaban conservan la
@@ -155,7 +164,7 @@ async function cargar() {
       ...elegidas.value.filter((id) => ids.has(id)),
       ...ordenes.value.filter((o) => !antes.has(o.id)).map((o) => o.id),
     ]
-    entregas.value = lista.data.entregas
+    entregas.value = entregasPropias(lista.data.entregas, userId)
   } catch {
     // Sin conexión o sin permiso: la tarjeta no se actualiza; la venta sigue.
   }

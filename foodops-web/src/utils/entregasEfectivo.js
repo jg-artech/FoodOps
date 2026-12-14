@@ -72,3 +72,28 @@ export function puedeEntregarVuelto(orden) {
 export function montoVuelto(orden) {
   return Number(orden?.vuelto_monto ?? orden?.vuelto ?? 0)
 }
+
+// "Efectivo en mano" es del usuario conectado. Para el cajero (responsable o
+// gerente de punto, que también venden) la API devuelve las entregas y las
+// filas de todos los vendedores de la caja: la tarjeta se queda con las
+// suyas. Sin user_id se confía en la API, que al vendedor ya le filtra.
+export function entregasPropias(entregas, userId) {
+  if (userId == null) return entregas || []
+  return (entregas || []).filter((e) => e.vendedor_id === userId)
+}
+
+export function filaPropia(vendedores, userId) {
+  const filas = vendedores || []
+  if (userId == null) return filas.length === 1 ? filas[0] : null
+  return filas.find((f) => f.vendedor_id === userId) || null
+}
+
+// Entregas rechazadas que aún piden algo al vendedor: alguna de sus órdenes
+// sigue en su lista por entregar. Si ya las volvió a entregar o se
+// cancelaron, el rechazo queda solo en el historial (pedido de Centro,
+// 2026-12-13).
+export function rechazosPorAtender(entregas, ordenesPorEntregar) {
+  const pendientes = new Set((ordenesPorEntregar || []).map((o) => o.id))
+  return (entregas || []).filter((e) => e.estado === 'rechazada'
+    && (e.ordenes || []).some((o) => pendientes.has(o.id)))
+}
