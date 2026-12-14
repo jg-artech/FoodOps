@@ -52,17 +52,28 @@
       Entregar {{ formatQ(totalElegido) }}
     </button>
 
-    <!-- Mis entregas de esta caja -->
-    <ul v-if="entregas.length" class="mt-3 space-y-1 text-xs">
-      <li v-for="e in entregas" :key="e.id" class="flex items-center justify-between gap-2">
-        <span class="text-gray-500">{{ hora(e.created_at) }} · {{ e.ordenes.length }} orden(es)</span>
-        <span class="font-semibold text-gray-700">{{ formatQ(e.monto_declarado) }}</span>
-        <span class="px-2 py-0.5 rounded-full font-bold" :class="claseEstado(e.estado)">{{ etiquetaEstado(e.estado) }}</span>
-      </li>
+    <!-- Mis entregas de esta caja: se pliegan para que la tarjeta no crezca
+         con el día (pedido de Centro, 2026-12-13). El aviso de rechazo se ve
+         siempre. -->
+    <ul v-if="rechazadas.length" class="mt-3 space-y-1 text-xs">
       <li v-for="e in rechazadas" :key="`obs-${e.id}`" class="text-red-600">
         Rechazada a las {{ hora(e.confirmado_at) }}: {{ e.observacion }}. Sus órdenes volvieron a tu lista.
       </li>
     </ul>
+    <template v-if="entregas.length">
+      <button type="button" @click="alternarDetalle" :aria-expanded="verDetalle"
+        class="mt-3 w-full flex items-center justify-between gap-2 border-t border-gray-100 pt-3 text-sm text-gray-600 hover:text-gray-800">
+        <span>Mis entregas de esta caja ({{ entregas.length }})</span>
+        <span class="font-semibold text-green-700">{{ verDetalle ? 'Ocultar ▲' : 'Ver ▼' }}</span>
+      </button>
+      <ul v-if="verDetalle" class="mt-2 space-y-1 text-xs">
+        <li v-for="e in entregas" :key="e.id" class="flex items-center justify-between gap-2">
+          <span class="text-gray-500">{{ hora(e.created_at) }} · {{ e.ordenes.length }} orden(es)</span>
+          <span class="font-semibold text-gray-700">{{ formatQ(e.monto_declarado) }}</span>
+          <span class="px-2 py-0.5 rounded-full font-bold" :class="claseEstado(e.estado)">{{ etiquetaEstado(e.estado) }}</span>
+        </li>
+      </ul>
+    </template>
 
     <!-- Confirmación del lote -->
     <div v-if="modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" @click.self="cerrar">
@@ -107,6 +118,18 @@ const enMano = computed(() => sumaRecibido(ordenes.value))
 const seleccion = computed(() => ordenes.value.filter((o) => elegidas.value.includes(o.id)))
 const totalElegido = computed(() => sumaRecibido(seleccion.value))
 const vueltoElegido = computed(() => sumaVuelto(seleccion.value))
+
+// Detalle de mis entregas: cerrado por defecto; cada equipo recuerda la
+// última elección.
+const CLAVE_DETALLE = 'foodops.efectivoEnMano.verDetalle'
+function leerPreferencia() {
+  try { return localStorage.getItem(CLAVE_DETALLE) === '1' } catch { return false }
+}
+const verDetalle = ref(leerPreferencia())
+function alternarDetalle() {
+  verDetalle.value = !verDetalle.value
+  try { localStorage.setItem(CLAVE_DETALLE, verDetalle.value ? '1' : '0') } catch { /* sin almacenamiento: solo esta vez */ }
+}
 
 const modal = ref(false)
 const error = ref('')
