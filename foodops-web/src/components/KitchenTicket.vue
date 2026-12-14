@@ -8,6 +8,11 @@
           {{ orden.cliente_nombre }}
         </p>
         <p class="text-sm opacity-75">{{ horaFormato }} · hace {{ minutos }} min</p>
+        <!-- Domicilio visible de inmediato (pedido de Centro, 2026-12-14) -->
+        <p v-if="orden.es_domicilio"
+          class="mt-1 inline-block rounded-full bg-sky-400 text-sky-950 px-3 py-0.5 text-sm font-black tracking-wide">
+          🏠 DOMICILIO
+        </p>
       </div>
       <span class="text-sm font-bold px-3 py-1 rounded-full bg-black/20 shrink-0">
         {{ minutos }}m
@@ -96,15 +101,17 @@
       </ul>
     </div>
 
-    <!-- Cliente + quién tomó la orden -->
+    <!-- Domicilio: resaltado, con teléfono y dirección legibles -->
+    <div v-if="orden.es_domicilio" class="mx-3 mt-2 mb-1 rounded-xl bg-sky-400 text-sky-950 p-3">
+      <p class="font-black text-lg uppercase tracking-wide">🏠 Domicilio</p>
+      <p v-if="orden.cliente_telefono" class="text-base font-semibold mt-1">📱 {{ orden.cliente_telefono }}</p>
+      <p v-if="orden.cliente_direccion" class="text-base font-semibold break-words">📍 {{ orden.cliente_direccion }}</p>
+    </div>
+
+    <!-- Tipo (para llevar) + quién tomó la orden -->
     <div class="px-4 py-2 border-t border-white/20 text-sm">
-      <p>
-        <!-- El nombre del cliente va arriba, bajo el número de orden -->
-        <span v-if="orden.es_domicilio">🏠 Domicilio</span>
-        <span v-else>🥡 Para llevar</span>
-      </p>
-      <p v-if="orden.cliente_telefono" class="opacity-70 text-xs mt-0.5">📱 {{ orden.cliente_telefono }}</p>
-      <p v-if="orden.cliente_direccion" class="opacity-70 text-xs">📍 {{ orden.cliente_direccion }}</p>
+      <!-- El nombre del cliente va arriba, bajo el número de orden -->
+      <p v-if="!orden.es_domicilio">🥡 Para llevar</p>
       <p v-if="orden.tomada_por_nombre" class="opacity-70 text-xs mt-0.5">🧑‍💼 Tomó la orden: <strong class="opacity-100">{{ orden.tomada_por_nombre }}</strong></p>
     </div>
 
