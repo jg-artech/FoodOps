@@ -410,6 +410,20 @@ esos campos y el ticket imprime el nombre completo, como antes. El campo
 y debajo cada componente con su cantidad. El ticket del navegador
 (`ticket.js`) no cambió.
 
+**Productos repetidos y domicilio (2026-12-14).** Después de
+`agregar_componentes()`, `payload_ticket()` pasa los items por
+`consolidar_items()`: el mismo producto del menú (`producto_base`) al mismo
+precio unitario sale en una sola línea, aunque las elecciones sean
+distintas, con la cantidad, el `subtotal` y cada componente sumados, en el
+lugar de la primera línea; con elecciones distintas, `producto` pasa a ser
+el nombre base. Lo que no está en el menú solo se junta con una línea del
+mismo nombre y precio; el cargo de entrega y las líneas con `especiales` no
+se juntan. Como lo hace el servidor, funciona con cualquier agente que ya
+imprima componentes. En el agente (`escpos.ticket()`) y en `ticket.js`,
+una orden a domicilio imprime `Tipo: DOMICILIO` en negrita y doble alto,
+como el nombre del cliente; "Para llevar" no cambia. Ese resaltado
+requiere copiar `escpos.py` al agente de la tienda.
+
 **Ticket de vuelto (`tipo = "ticket_vuelto"`, migración 019).** Lo arma
 `payload_ticket_detallado_con_vuelto()` (`domain/impresion.py`): el
 payload del ticket detallado (`"orden"`, igual que `payload_ticket()`) más
