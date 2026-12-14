@@ -119,6 +119,10 @@ class ItemInventario(Base):
     producto_menu_id = Column(Integer, nullable=True)
     orden_conteo = Column(Integer, nullable=False)
     activo = Column(Boolean, default=True)
+    # Migración 022: en qué conteo del Inventario Diario sale el item. El
+    # orden es uno solo (orden_conteo) para apertura y cierre.
+    contar_apertura = Column(Boolean, nullable=False, default=True, server_default="true")
+    contar_cierre = Column(Boolean, nullable=False, default=True, server_default="true")
     created_at = Column(DateTime, default=datetime.utcnow)
     # Módulo D: responsable de abastecimiento (POLLO/VEGETAL/DESECHABLE_SALSA),
     # ver migración 007_modulo_d_abastecimiento

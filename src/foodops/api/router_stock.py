@@ -111,8 +111,12 @@ def _recibido_hoy(session, punto_id: int, fecha: date) -> dict:
 
 
 def _stock_actual(session, punto_id: int, fecha: date) -> list:
+    # El stock parte del conteo de apertura: un item que no se cuenta al abrir
+    # (migración 022) no tiene stock conocido y no se lista.
     items = session.execute(
-        select(ItemInventario).where(ItemInventario.activo.is_(True)).order_by(ItemInventario.orden_conteo)
+        select(ItemInventario)
+        .where(ItemInventario.activo.is_(True), ItemInventario.contar_apertura.is_(True))
+        .order_by(ItemInventario.orden_conteo)
     ).scalars().all()
 
     apertura_map = _detalle_map(session, punto_id, fecha, "apertura")

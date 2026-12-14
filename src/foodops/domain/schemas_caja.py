@@ -215,8 +215,11 @@ class ItemInventarioCreate(BaseModel):
     tipo: TipoItemInventario
     unidad: UnidadStr
     producto_menu_id: Optional[int] = None
-    # Sin orden: queda al final del conteo de su tipo.
+    # Sin orden: queda al final del conteo.
     orden_conteo: Optional[Annotated[int, Field(ge=0, le=9999)]] = None
+    # En qué conteo del Inventario Diario sale (migración 022).
+    contar_apertura: bool = True
+    contar_cierre: bool = True
 
     @field_validator("nombre", "unidad")
     @classmethod
@@ -231,6 +234,8 @@ class ItemInventarioUpdate(BaseModel):
     producto_menu_id: Optional[int] = None
     orden_conteo: Optional[Annotated[int, Field(ge=0, le=9999)]] = None
     activo: Optional[bool] = None
+    contar_apertura: Optional[bool] = None
+    contar_cierre: Optional[bool] = None
 
     @field_validator("nombre", "unidad")
     @classmethod

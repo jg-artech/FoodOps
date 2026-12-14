@@ -199,6 +199,8 @@ def _item_dict(i: ItemInventario) -> dict:
         "producto_menu_id": i.producto_menu_id,
         "orden_conteo": i.orden_conteo,
         "activo": i.activo,
+        "contar_apertura": bool(i.contar_apertura),
+        "contar_cierre": bool(i.contar_cierre),
     }
 
 
@@ -673,9 +675,14 @@ def abrir_caja(
                 )
             ).scalars().first()
             if inv_cierre_ayer:
+                # Solo los items que hoy se cuentan en apertura (migración 022).
                 detalle_ayer = session.execute(
-                    select(InventarioDetalle).where(
-                        InventarioDetalle.inventario_id == inv_cierre_ayer.id
+                    select(InventarioDetalle)
+                    .join(ItemInventario, ItemInventario.id == InventarioDetalle.item_id)
+                    .where(
+                        InventarioDetalle.inventario_id == inv_cierre_ayer.id,
+                        ItemInventario.activo.is_(True),
+                        ItemInventario.contar_apertura.is_(True),
                     )
                 ).scalars().all()
                 for d in detalle_ayer:
@@ -1187,6 +1194,8 @@ def crear_item_inventario(
             producto_menu_id=body.producto_menu_id,
             orden_conteo=orden,
             activo=True,
+            contar_apertura=body.contar_apertura,
+            contar_cierre=body.contar_cierre,
         )
         session.add(item)
         session.flush()
@@ -1245,8 +1254,9 @@ def actualizar_item_inventario(
     body: ItemInventarioUpdate,
     current_user: TokenData = Depends(requiere_rol(*_ROLES_GERENCIA)),
 ):
-    """Nombre, tipo, unidad, orden o activo. No se desactiva un item que esté
-    en la receta de un producto activo del menú (409)."""
+    """Nombre, tipo, unidad, orden, activo o en qué conteo sale (apertura,
+    cierre). No se desactiva un item que esté en la receta de un producto
+    activo del menú (409)."""
     session = Session()
     try:
         item = session.get(ItemInventario, item_id)
@@ -1274,7 +1284,9 @@ def actualizar_item_inventario(
                            "Quítalo de esas recetas (🧩 en Configuración → Menú) antes de desactivarlo.",
                 )
         for field, value in updates.items():
-            if value is None and field in ("nombre", "tipo", "unidad", "orden_conteo", "activo"):
+            if value is None and field in (
+                "nombre", "tipo", "unidad", "orden_conteo", "activo", "contar_apertura", "contar_cierre",
+            ):
                 continue
             if field == "tipo":
                 value = value.value if hasattr(value, "value") else value
@@ -1350,7 +1362,16 @@ def _submit_inventario(session, current_user: TokenData, momento: str, body: Inv
             select(InventarioDetalle).where(InventarioDetalle.inventario_id == inv.id)
         ).scalars().all()
     }
+    # Solo se guardan los items que se cuentan en este momento (migración 022);
+    # el resto se ignora (p. ej. una pantalla abierta antes de que gerencia
+    # cambiara la configuración).
+    columna = ItemInventario.contar_apertura if momento == "apertura" else ItemInventario.contar_cierre
+    se_cuentan = set(session.execute(
+        select(ItemInventario.id).where(ItemInventario.activo.is_(True), columna.is_(True))
+    ).scalars().all())
     for entry in body.items:
+        if entry.item_id not in se_cuentan:
+            continue
         if entry.item_id in existentes:
             existentes[entry.item_id].cantidad = entry.cantidad
         else:
@@ -1450,9 +1471,15 @@ def submit_inventario_cierre(
 def _calcular_consumo(session, punto_id: int, fecha: date) -> list:
     day_start, day_end = _day_bounds(fecha)
 
+    # Consumo real = apertura + recibido - cierre - desperdicio: solo tiene
+    # sentido para los items que se cuentan en los dos momentos (migración 022).
     items = session.execute(
         select(ItemInventario)
-        .where(ItemInventario.activo.is_(True))
+        .where(
+            ItemInventario.activo.is_(True),
+            ItemInventario.contar_apertura.is_(True),
+            ItemInventario.contar_cierre.is_(True),
+        )
         .order_by(ItemInventario.orden_conteo)
     ).scalars().all()
 
