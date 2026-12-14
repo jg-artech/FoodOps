@@ -97,3 +97,33 @@ export function rechazosPorAtender(entregas, ordenesPorEntregar) {
   return (entregas || []).filter((e) => e.estado === 'rechazada'
     && (e.ordenes || []).some((o) => pendientes.has(o.id)))
 }
+
+// Entregas pendientes agrupadas por vendedor (pedido de Centro, 2026-12-14):
+// el vendedor suele entregar cada venta por separado y el cajero recibe el
+// dinero junto; así ve el total que debe contar. Los grupos quedan en el
+// orden en que aparece cada vendedor en la lista; dentro de cada grupo, las
+// entregas de la más antigua a la más nueva.
+export function agruparPorVendedor(entregas) {
+  const grupos = new Map()
+  for (const e of entregas || []) {
+    if (!grupos.has(e.vendedor_id)) {
+      grupos.set(e.vendedor_id, {
+        vendedor_id: e.vendedor_id,
+        vendedor_nombre: e.vendedor_nombre,
+        entregas: [],
+      })
+    }
+    grupos.get(e.vendedor_id).entregas.push(e)
+  }
+  return [...grupos.values()].map((g) => {
+    const lista = [...g.entregas].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.id - b.id)
+    const ordenes = lista.flatMap((e) => e.ordenes || [])
+    return {
+      ...g,
+      entregas: lista,
+      ordenes,
+      total: Math.round(lista.reduce((s, e) => s + Number(e.monto_declarado || 0), 0) * 100) / 100,
+      vuelto: sumaVuelto(ordenes),
+    }
+  })
+}

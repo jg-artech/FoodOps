@@ -13,34 +13,56 @@
         </span>
       </div>
       <p v-if="!pendientes.length" class="text-sm text-gray-400">No hay entregas por confirmar.</p>
+      <!-- Agrupadas por vendedor, con el total que el cajero debe contar
+           (pedido de Centro, 2026-12-14). -->
       <ul v-else class="divide-y divide-gray-100">
-        <li v-for="e in pendientes" :key="e.id" class="py-3">
+        <li v-for="g in grupos" :key="g.vendedor_id" class="py-3">
           <div class="flex items-center gap-2">
             <div class="flex-1 min-w-0">
-              <p class="font-semibold text-gray-800 truncate">{{ e.vendedor_nombre || `Usuario ${e.vendedor_id}` }}</p>
-              <p class="text-xs text-gray-500">{{ hora(e.created_at) }} · {{ e.ordenes.length }} orden(es)</p>
+              <p class="font-semibold text-gray-800 truncate">{{ g.vendedor_nombre || `Usuario ${g.vendedor_id}` }}</p>
+              <p class="text-xs text-gray-500">
+                <template v-if="g.entregas.length > 1">{{ g.entregas.length }} entregas · </template>{{ g.ordenes.length }} orden(es)
+                <template v-if="g.entregas.length === 1"> · {{ hora(g.entregas[0].created_at) }}</template>
+              </p>
             </div>
-            <p class="font-black text-lg text-gray-800">{{ formatQ(e.monto_declarado) }}</p>
+            <div class="text-right">
+              <p v-if="g.entregas.length > 1" class="text-xs text-gray-500">Total a contar</p>
+              <p class="font-black text-lg text-gray-800">{{ formatQ(g.total) }}</p>
+            </div>
           </div>
-          <!-- Órdenes del lote: el cajero cuenta contra esta lista -->
-          <ul class="mt-2 bg-gray-50 rounded-lg px-3 py-1 text-xs">
-            <li v-for="o in e.ordenes" :key="o.id" class="flex justify-between gap-2 py-1 tabular-nums">
-              <span class="truncate text-gray-600">{{ numeroCorto(o.numero_orden) }} · {{ o.cliente_nombre || 'Sin nombre' }}</span>
-              <span class="shrink-0 text-gray-700">
-                recibió {{ formatQ(o.recibido) }}<template v-if="o.vuelto > 0"> · vuelto {{ formatQ(o.vuelto) }}</template>
-              </span>
-            </li>
-          </ul>
-          <div v-if="e.vendedor_id !== miId" class="flex gap-2 mt-2">
-            <button @click="confirmar(e)" :disabled="ocupado === e.id"
-              class="flex-1 bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
-              Confirmar
-            </button>
-            <button @click="abrirRechazo(e)" :disabled="ocupado === e.id"
-              class="flex-1 bg-red-100 hover:bg-red-200 text-red-700 text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
-              Rechazar
-            </button>
+          <!-- Cada entrega con sus órdenes: el cajero cuenta contra esta lista
+               y puede rechazar una sola si no cuadra. -->
+          <div v-for="e in g.entregas" :key="e.id" class="mt-2 bg-gray-50 rounded-lg px-3 py-1 text-xs">
+            <div v-if="g.entregas.length > 1" class="flex items-center justify-between gap-2 pt-1">
+              <span class="text-gray-500">{{ hora(e.created_at) }} · {{ formatQ(e.monto_declarado) }}</span>
+              <button v-if="e.vendedor_id !== miId" @click="abrirRechazo(e)" :disabled="!!ocupado"
+                class="text-red-600 hover:text-red-800 font-semibold disabled:opacity-40">Rechazar esta</button>
+            </div>
+            <ul>
+              <li v-for="o in e.ordenes" :key="o.id" class="flex justify-between gap-2 py-1 tabular-nums">
+                <span class="truncate text-gray-600">{{ numeroCorto(o.numero_orden) }} · {{ o.cliente_nombre || 'Sin nombre' }}</span>
+                <span class="shrink-0 text-gray-700">
+                  recibió {{ formatQ(o.recibido) }}<template v-if="o.vuelto > 0"> · vuelto {{ formatQ(o.vuelto) }}</template>
+                </span>
+              </li>
+            </ul>
           </div>
+          <template v-if="g.vendedor_id !== miId">
+            <div v-if="g.entregas.length === 1" class="flex gap-2 mt-2">
+              <button @click="confirmar(g.entregas[0])" :disabled="!!ocupado"
+                class="flex-1 bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
+                Confirmar
+              </button>
+              <button @click="abrirRechazo(g.entregas[0])" :disabled="!!ocupado"
+                class="flex-1 bg-red-100 hover:bg-red-200 text-red-700 text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
+                Rechazar
+              </button>
+            </div>
+            <button v-else @click="confirmarGrupo(g)" :disabled="!!ocupado"
+              class="mt-2 w-full bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
+              {{ ocupado === `g${g.vendedor_id}` ? 'Confirmando…' : `Confirmar todo (${formatQ(g.total)})` }}
+            </button>
+          </template>
           <p v-else class="text-xs text-gray-400 mt-2 text-right">Tuya: la confirma otra persona</p>
         </li>
       </ul>
@@ -179,7 +201,7 @@ import api from '@/services/api'
 import { useAuthStore } from '@/store/index'
 import { formatQ } from '@/utils/moneda.js'
 import {
-  claseEstado, etiquetaEstado, hayDiferencia, hora, numeroCorto, sumaVuelto,
+  agruparPorVendedor, claseEstado, etiquetaEstado, hayDiferencia, hora, numeroCorto, sumaVuelto,
 } from '@/utils/entregasEfectivo.js'
 
 const props = defineProps({
@@ -195,6 +217,7 @@ const entregas = ref([])
 const vendedores = ref([])
 const vueltos = ref({ impresora_activa: false, pendientes: [], preparados: [] })
 const pendientes = computed(() => entregas.value.filter((e) => e.estado === 'pendiente'))
+const grupos = computed(() => agruparPorVendedor(pendientes.value))
 const resueltas = computed(() => entregas.value.filter((e) => e.estado !== 'pendiente'))
 const ocupado = ref(null)
 const error = ref('')
@@ -258,6 +281,32 @@ async function confirmar(e) {
     error.value = mensaje(err, 'No se pudo confirmar la entrega')
     await cargar()
   } finally {
+    ocupado.value = null
+  }
+}
+
+// Confirma todas las entregas pendientes de un vendedor, una por una con el
+// mismo PUT de siempre (cada una imprime sus tickets y queda en auditoría).
+// Si una falla, se detiene y avisa cuántas quedaron confirmadas.
+async function confirmarGrupo(g) {
+  const texto = `¿Recibiste ${formatQ(g.total)} de ${g.vendedor_nombre || 'este vendedor'} `
+    + `(${g.entregas.length} entregas, ${g.ordenes.length} orden(es))?`
+    + (g.vuelto > 0 ? `\n\nDespués prepara ${formatQ(g.vuelto)} de vuelto.` : '')
+  if (!window.confirm(texto)) return
+  ocupado.value = `g${g.vendedor_id}`
+  error.value = ''
+  let hechas = 0
+  try {
+    for (const e of g.entregas) {
+      await api.put(`/api/caja/entregas-efectivo/${e.id}/confirmar`, { accion: 'confirmar' })
+      hechas++
+    }
+  } catch (err) {
+    error.value = `Se confirmaron ${hechas} de ${g.entregas.length} entregas. `
+      + mensaje(err, 'No se pudo confirmar una de las entregas')
+  } finally {
+    await cargar()
+    emit('cambio')
     ocupado.value = null
   }
 }

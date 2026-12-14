@@ -8,8 +8,8 @@ import {
   ROLES_CAJA, ROLES_CONFIRMAR_COBRO, ROLES_MARCAR_VUELTO_ENTREGADO, ROLES_SIN_COBRO_EFECTIVO, tieneRol,
 } from '../src/permisos.js'
 import {
-  entregasPropias, estadoVuelto, filaPropia, hayDiferencia, montoVuelto, numeroCorto, puedeEntregarVuelto,
-  rechazosPorAtender, sumaRecibido, sumaVuelto,
+  agruparPorVendedor, entregasPropias, estadoVuelto, filaPropia, hayDiferencia, montoVuelto, numeroCorto,
+  puedeEntregarVuelto, rechazosPorAtender, sumaRecibido, sumaVuelto,
 } from '../src/utils/entregasEfectivo.js'
 
 // El guard de router.js deja pasar solo si meta.roles incluye el rol.
@@ -124,4 +124,41 @@ test('un rechazo ya atendido (reentregado o cancelado) no sale en rojo', () => {
   assert.deepEqual(rechazosPorAtender(ENTREGAS_CAJA, []), [])
   assert.deepEqual(rechazosPorAtender(ENTREGAS_CAJA, [{ id: 700 }]), [])
   assert.deepEqual(rechazosPorAtender(undefined, undefined), [])
+})
+
+
+// Caja y Cobros: las pendientes de un vendedor juntas, con el total a contar.
+// Caso real del 2026-12-14: vendedor1 entregó 5 ventas por separado (Q310).
+test('agrupa las entregas pendientes por vendedor con el total a contar', () => {
+  const e = (id, vendedor_id, hora, monto, ordenes) => ({
+    id, vendedor_id, vendedor_nombre: `Vendedor ${vendedor_id}`, created_at: `2026-12-14T21:${hora}:00`,
+    monto_declarado: monto, ordenes,
+  })
+  // La API manda las pendientes de la más nueva a la más vieja.
+  const pendientes = [
+    e(499, 1, '37', 30, [{ id: 9, recibido: 30, vuelto: 0 }]),
+    e(500, 2, '42', 150, [{ id: 10, recibido: 150, vuelto: 5 }]),
+    e(498, 1, '35', 30, [{ id: 8, recibido: 30, vuelto: 0 }]),
+    e(497, 1, '34', 100, [{ id: 7, recibido: 100, vuelto: 10 }]),
+    e(496, 1, '33', 100, [{ id: 6, recibido: 100, vuelto: 0 }]),
+    e(495, 1, '31', 50, [{ id: 5, recibido: 50, vuelto: 5 }]),
+  ]
+  const [v1, v2] = agruparPorVendedor(pendientes)
+  assert.equal(v1.vendedor_id, 1)
+  assert.equal(v1.total, 310)
+  assert.equal(v1.vuelto, 15)
+  assert.deepEqual(v1.entregas.map((x) => x.id), [495, 496, 497, 498, 499], 'de la más antigua a la más nueva')
+  assert.deepEqual(v1.ordenes.map((o) => o.id), [5, 6, 7, 8, 9])
+  assert.equal(v2.total, 150)
+  assert.equal(v2.entregas.length, 1)
+  assert.deepEqual(agruparPorVendedor([]), [])
+  assert.deepEqual(agruparPorVendedor(undefined), [])
+})
+
+test('el total con centavos no arrastra decimales', () => {
+  const [g] = agruparPorVendedor([
+    { id: 1, vendedor_id: 1, created_at: 'a', monto_declarado: '0.10', ordenes: [] },
+    { id: 2, vendedor_id: 1, created_at: 'b', monto_declarado: '0.20', ordenes: [] },
+  ])
+  assert.equal(g.total, 0.3)
 })
