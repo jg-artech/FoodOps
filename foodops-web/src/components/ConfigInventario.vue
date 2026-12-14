@@ -41,7 +41,8 @@
         <h3 class="font-bold text-gray-700">{{ t.emoji }} {{ t.label }}</h3>
       </div>
       <div class="divide-y divide-gray-100">
-        <div v-for="(it, i) in activosDe(t.key)" :key="it.id" class="px-5 py-2 flex items-center gap-2">
+        <div v-for="(it, i) in activosDe(t.key)" :key="it.id" class="px-5 py-2">
+         <div class="flex items-center gap-2">
           <div class="flex flex-col shrink-0">
             <button @click="mover(it, activosDe(t.key)[i - 1])" :disabled="i === 0 || guardando" title="Subir"
               class="text-xs leading-none px-1 text-gray-500 hover:text-orange-600 disabled:opacity-20">▲</button>
@@ -51,8 +52,9 @@
           <span class="text-xs text-gray-400 w-6 text-right shrink-0">{{ i + 1 }}.</span>
 
           <template v-if="editando.id === it.id">
-            <input v-model="editando.nombre" maxlength="100" @keydown.enter.prevent="guardarEdicion(it)" @keydown.esc="editando.id = null"
-              class="flex-1 min-w-0 border border-gray-200 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-orange-400" />
+            <input v-model="editando.nombre" maxlength="100" @keydown.enter.prevent="guardarEdicion(it)" @keydown.esc="cancelarEdicion"
+              class="flex-1 min-w-0 border rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-orange-400"
+              :class="errorFila.id === it.id ? 'border-red-400' : 'border-gray-200'" />
             <select v-model="editando.tipo" class="border border-gray-200 rounded-lg px-1 py-1 text-xs">
               <option v-for="tt in TIPOS" :key="tt.key" :value="tt.key">{{ tt.singular }}</option>
             </select>
@@ -60,7 +62,7 @@
               class="w-20 border border-gray-200 rounded-lg px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-orange-400" />
             <button @click="guardarEdicion(it)" :disabled="guardando"
               class="text-xs bg-orange-500 hover:bg-orange-600 text-white px-2 py-1 rounded font-medium disabled:opacity-40">Guardar</button>
-            <button @click="editando.id = null" class="text-xs text-gray-500 hover:text-gray-700 px-1">Cancelar</button>
+            <button @click="cancelarEdicion" class="text-xs text-gray-500 hover:text-gray-700 px-1">Cancelar</button>
           </template>
           <template v-else>
             <span class="flex-1 min-w-0 text-sm text-gray-800 font-medium truncate">{{ it.nombre }}</span>
@@ -70,6 +72,10 @@
             <button @click="cambiarActivo(it, false)" :disabled="guardando"
               class="text-xs bg-red-50 hover:bg-red-100 text-red-600 px-2 py-1 rounded font-medium disabled:opacity-40">Desactivar</button>
           </template>
+         </div>
+          <!-- El error se muestra en la fila que lo causó: arriba de la página
+               no se ve si la lista está desplazada (2026-12-14). -->
+          <p v-if="errorFila.id === it.id" role="alert" class="mt-1 ml-14 text-xs text-red-600">{{ errorFila.mensaje }}</p>
         </div>
         <div v-if="activosDe(t.key).length === 0" class="px-5 py-4 text-sm text-gray-400 text-center">Sin items</div>
       </div>
@@ -78,10 +84,13 @@
     <!-- Inactivos -->
     <div v-if="inactivos.length" class="bg-white rounded-2xl border border-gray-200 p-5 mb-4">
       <h3 class="font-bold text-gray-500 text-sm mb-2">Items inactivos (no se cuentan ni se pueden usar en recetas nuevas)</h3>
-      <div v-for="it in inactivos" :key="it.id" class="flex items-center justify-between py-1.5 text-sm">
-        <span class="text-gray-400">{{ it.nombre }} · {{ tipoSingular(it.tipo) }} · {{ it.unidad }}</span>
-        <button @click="cambiarActivo(it, true)" :disabled="guardando"
-          class="text-xs bg-green-50 hover:bg-green-100 text-green-700 px-2 py-1 rounded font-medium disabled:opacity-40">Reactivar</button>
+      <div v-for="it in inactivos" :key="it.id" class="py-1.5 text-sm">
+        <div class="flex items-center justify-between">
+          <span class="text-gray-400">{{ it.nombre }} · {{ tipoSingular(it.tipo) }} · {{ it.unidad }}</span>
+          <button @click="cambiarActivo(it, true)" :disabled="guardando"
+            class="text-xs bg-green-50 hover:bg-green-100 text-green-700 px-2 py-1 rounded font-medium disabled:opacity-40">Reactivar</button>
+        </div>
+        <p v-if="errorFila.id === it.id" role="alert" class="mt-1 text-xs text-red-600">{{ errorFila.mensaje }}</p>
       </div>
     </div>
   </div>
@@ -106,6 +115,8 @@ const items = ref([])
 const cargando = ref(false)
 const guardando = ref(false)
 const errorMsg = ref('')
+// Error de una escritura sobre un item: se muestra debajo de su fila.
+const errorFila = reactive({ id: null, mensaje: '' })
 const nuevo = reactive({ nombre: '', tipo: 'vendible', unidad: 'unidad' })
 const editando = reactive({ id: null, nombre: '', tipo: '', unidad: '' })
 
@@ -139,14 +150,18 @@ async function cargar() {
 onMounted(cargar)
 
 // Toda escritura: ejecuta, muestra el error del backend si lo hay y recarga.
-async function escribir(fn, porDefecto) {
+// Con itemId, el error va debajo de esa fila; sin él (agregar), arriba.
+async function escribir(fn, porDefecto, itemId = null) {
   guardando.value = true
   errorMsg.value = ''
+  Object.assign(errorFila, { id: null, mensaje: '' })
   try {
     await fn()
     return true
   } catch (e) {
-    errorMsg.value = mensajeError(e, porDefecto)
+    const mensaje = mensajeError(e, porDefecto)
+    if (itemId != null) Object.assign(errorFila, { id: itemId, mensaje })
+    else errorMsg.value = mensaje
     return false
   } finally {
     await cargar()
@@ -162,19 +177,25 @@ async function agregar() {
 }
 
 function editar(it) {
+  Object.assign(errorFila, { id: null, mensaje: '' })
   Object.assign(editando, { id: it.id, nombre: it.nombre, tipo: it.tipo, unidad: it.unidad })
+}
+
+function cancelarEdicion() {
+  editando.id = null
+  Object.assign(errorFila, { id: null, mensaje: '' })
 }
 
 async function guardarEdicion(it) {
   const body = { nombre: editando.nombre.trim(), tipo: editando.tipo, unidad: editando.unidad.trim() }
   if (!body.nombre || !body.unidad) return
-  const ok = await escribir(() => api.put(`${URL}/${it.id}`, body), 'No se pudo guardar el item')
+  const ok = await escribir(() => api.put(`${URL}/${it.id}`, body), 'No se pudo guardar el item', it.id)
   if (ok) editando.id = null
 }
 
 function cambiarActivo(it, activo) {
   if (!activo && !confirm(`¿Desactivar "${it.nombre}"? Dejará de aparecer en el Inventario Diario.`)) return
-  escribir(() => api.put(`${URL}/${it.id}`, { activo }), 'No se pudo cambiar el item')
+  escribir(() => api.put(`${URL}/${it.id}`, { activo }), 'No se pudo cambiar el item', it.id)
 }
 
 // ▲ ▼: intercambia el lugar de dos items del mismo tipo en la lista completa
@@ -185,6 +206,6 @@ function mover(it, otro) {
   const a = ids.indexOf(it.id)
   const b = ids.indexOf(otro.id)
   ;[ids[a], ids[b]] = [ids[b], ids[a]]
-  escribir(() => api.put(`${URL}/orden`, { ids }), 'No se pudo cambiar el orden')
+  escribir(() => api.put(`${URL}/orden`, { ids }), 'No se pudo cambiar el orden', it.id)
 }
 </script>
