@@ -37,6 +37,7 @@
               <tr>
                 <th class="text-left px-3 py-2">Item</th>
                 <th class="text-right px-3 py-2">Apertura</th>
+                <th class="text-right px-3 py-2" title="Recibido hoy en pedidos de reabastecimiento">Ingreso</th>
                 <th class="text-right px-3 py-2">Consumo</th>
                 <th class="text-right px-3 py-2">Estimado</th>
                 <th class="text-center px-3 py-2">Estado</th>
@@ -46,6 +47,12 @@
               <tr v-for="item in stockConEstado" :key="item.item_id" class="border-t border-gray-100">
                 <td class="px-3 py-2 font-medium text-gray-800">{{ item.nombre }}</td>
                 <td class="px-3 py-2 text-right text-gray-500">{{ item.cantidad_apertura }}</td>
+                <!-- El estimado ya lo sumaba (apertura + ingreso - consumo), pero la
+                     tabla no lo mostraba y el estimado parecía mal (2026-12-14). -->
+                <td class="px-3 py-2 text-right"
+                  :class="item.cantidad_recibida > 0 ? 'text-blue-600 font-semibold' : 'text-gray-500'">
+                  {{ item.cantidad_recibida > 0 ? `+${item.cantidad_recibida}` : 0 }}
+                </td>
                 <td class="px-3 py-2 text-right text-gray-500">{{ item.consumo_teorico }}</td>
                 <td class="px-3 py-2 text-right font-bold text-gray-800">{{ item.stock_estimado }}</td>
                 <td class="px-3 py-2 text-center">
