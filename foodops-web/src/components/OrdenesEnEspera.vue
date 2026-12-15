@@ -22,6 +22,10 @@
               <template v-if="o.tomada_por !== auth.user?.user_id && o.tomada_por_nombre"> · tomó {{ o.tomada_por_nombre }}</template>
             </p>
             <p class="text-xs text-gray-600 mt-1">{{ resumen(o) }}</p>
+            <p v-if="o.notas_especiales" class="text-xs text-amber-800 mt-1">⚠️ {{ o.notas_especiales }}</p>
+            <p v-if="estaPagada(o)" class="text-xs font-bold text-green-700 mt-1">
+              ✅ Pagada ({{ METODO[o.metodo_pago] || o.metodo_pago }}) · la quiere más tarde
+            </p>
           </div>
           <span class="font-bold text-gray-800 tabular-nums shrink-0">{{ formatQ(o.total) }}</span>
         </div>
@@ -30,13 +34,21 @@
             class="shrink-0 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold px-3 rounded-xl text-sm">
             ✏️ Teléfono
           </button>
-          <button @click="elegida = o"
+          <button v-if="puedeEnviarACocina(auth.user, o)" @click="elegida = o"
             class="flex-1 bg-violet-600 hover:bg-violet-700 text-white font-bold py-2.5 rounded-xl text-sm transition">
-            💵 Llegó el cliente: cobrar y enviar a cocina
+            💵 Cobrar
           </button>
+          <button v-else-if="puedeLiberar(auth.user, o)" @click="liberarOrden(o)" :disabled="liberacion.enviandoId === o.id"
+            class="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-2.5 rounded-xl text-sm transition disabled:opacity-40">
+            🍳 Enviar a cocina
+          </button>
+          <p v-else class="flex-1 text-xs text-gray-500 self-center">
+            La envía a cocina el responsable cuando toque prepararla.
+          </p>
         </div>
       </li>
     </ul>
+    <EstadoImpresionTicket :impresion="liberacion.impresion" class="mt-2 text-center" />
   </div>
 
   <!-- Fuera de la tarjeta: al enviar la última, la tarjeta se oculta y la
@@ -47,12 +59,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useAuthStore } from '@/store/index'
 import api from '@/services/api'
 import { formatQ } from '@/utils/moneda.js'
 import { numeroCorto } from '@/utils/entregasEfectivo.js'
-import { enEsperaVisibles } from '@/utils/ordenEnEspera.js'
+import { enEsperaVisibles, estaPagada, puedeEnviarACocina, puedeLiberar } from '@/utils/ordenEnEspera.js'
+import { useLiberarCocina } from '@/utils/liberarCocina.js'
+import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 import EnviarACocinaModal from '@/components/EnviarACocinaModal.vue'
 import EditarEntregaModal from '@/components/EditarEntregaModal.vue'
 
@@ -85,11 +99,28 @@ async function cargar() {
   } catch {}
 }
 
-// La orden ya no está en espera: sale de la lista aunque la ventana siga
-// abierta para imprimir el ticket.
+const METODO = { efectivo: 'efectivo', tarjeta: 'tarjeta', transferencia: 'transferencia' }
+
+// Enviada a cocina: sale de la lista aunque la ventana siga abierta para
+// imprimir el ticket. Cobrada y retenida: se queda, ya como pagada.
 function alEnviar(data) {
-  ordenes.value = ordenes.value.filter((o) => o.id !== data.id)
+  if (data.estado === 'en_espera') {
+    const o = ordenes.value.find((x) => x.id === data.id)
+    if (o) Object.assign(o, data)
+  } else {
+    ordenes.value = ordenes.value.filter((o) => o.id !== data.id)
+  }
   emit('enviada', data)
+}
+
+// El responsable la envía a cocina cuando toca prepararla.
+const liberacion = reactive(useLiberarCocina())
+async function liberarOrden(o) {
+  const data = await liberacion.liberar(o)
+  if (data) {
+    ordenes.value = ordenes.value.filter((x) => x.id !== data.id)
+    emit('enviada', data)
+  }
 }
 
 function alCorregir(data) {

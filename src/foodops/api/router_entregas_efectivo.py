@@ -495,7 +495,10 @@ def resolver_entrega(
                 # Domicilio en efectivo: su papel ya salió al marcarla LISTO,
                 # antes de que el piloto saliera (2026-12-15).
                 ya_salio = salida_domicilio_impresa(session, o.id)
-                if punto is not None and punto.impresora_activa and not ya_salio:
+                # En espera ya cobrada (el cliente la quiere más tarde): su
+                # papel sale cuando el responsable la envía a cocina.
+                retenida = o.estado == OrdenEstado.EN_ESPERA
+                if punto is not None and punto.impresora_activa and not ya_salio and not retenida:
                     if vuelto > 0:
                         trabajo_id = _encolar_ticket_seguro(
                             session, o, punto, current_user.user_id,
@@ -715,6 +718,13 @@ def _imprimir_vuelto(orden_id: int, current_user: TokenData, *, reimpresion: boo
             raise HTTPException(status_code=409, detail="Solo se reimprime un vuelto ya preparado con ticket")
         if not reimpresion and orden.vuelto_estado is not None:
             raise HTTPException(status_code=409, detail="El vuelto ya está preparado: usa Reimprimir")
+        # Pagada y retenida (el cliente la quiere más tarde): su ticket con el
+        # vuelto sale cuando el responsable la envía a cocina.
+        if not reimpresion and orden.estado == OrdenEstado.EN_ESPERA:
+            raise HTTPException(
+                status_code=409,
+                detail="La orden está en espera: su ticket con el vuelto sale cuando el responsable la envía a cocina",
+            )
         punto = session.get(PuntoVenta, orden.punto_id)
         if punto is None or not punto.impresora_activa:
             raise HTTPException(

@@ -344,6 +344,9 @@ MOTIVO_CAJON_ENTREGA_EFECTIVO = "entrega_efectivo"
 # antes del cobro (2026-12-15): al confirmar después la entrega del efectivo
 # ya no se imprime otro.
 MOTIVO_TICKET_SALIDA_DOMICILIO = "salida_domicilio"
+# Ticket de una orden en espera ya pagada que sale cuando el responsable la
+# envía a cocina (2026-12-15): al confirmar su entrega de efectivo no sale.
+MOTIVO_TICKET_LIBERAR_ESPERA = "liberar_espera"
 
 
 class TrabajoImpresion(Base):

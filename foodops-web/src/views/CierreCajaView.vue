@@ -54,7 +54,7 @@
           <li v-for="o in b.ordenes" :key="o.id" class="flex items-center justify-between gap-2 bg-white/70 rounded-lg px-3 py-2">
             <span class="min-w-0 truncate">
               <span class="font-semibold">{{ o.numero_orden }}</span> · {{ o.cliente_nombre || 'Sin nombre' }}
-              <span class="text-xs opacity-70">({{ etiquetaEstado(o.estado) }})</span>
+              <span class="text-xs opacity-70">({{ etiquetaEstado(o.estado) }}{{ o.pagada ? ', pagada' : '' }})</span>
             </span>
             <span class="flex items-center gap-3 shrink-0">
               <span class="font-bold tabular-nums">{{ formatQ(o.vuelto ?? o.total ?? 0) }}</span>
@@ -170,7 +170,7 @@ const puedeCerrar = computed(() => Array.isArray(bloqueos.value) && bloqueos.val
 // con su mensaje y sin enlace.
 const ACCIONES = {
   ORDENES_EN_ESPERA: {
-    ayuda: 'El cliente no llegó a pagar: si llegó, cóbrala y envíala a cocina; si no, cancélala desde Órdenes.',
+    ayuda: 'Sin cobrar: si el cliente llegó, cóbrala y envíala a cocina; si no, cancélala desde Órdenes. Ya pagada: envíala a cocina.',
     ruta: { path: '/pos/ordenes', query: { periodo: 'todas', tab: 'en_espera' } }, enlace: 'Ir a Órdenes →',
   },
   ENTREGAS_PENDIENTES: {

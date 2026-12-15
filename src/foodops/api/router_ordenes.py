@@ -40,6 +40,7 @@ from foodops.utils.timeutils import hoy_local, limites_hoy_guatemala, local_day_
 from foodops.db.models import (
     ESTADO_COBRO_EN_ESPERA,
     ITEM_TIPO_ENTREGA,
+    MOTIVO_TICKET_LIBERAR_ESPERA,
     ITEM_TIPO_PRODUCTO,
     MOTIVO_TICKET_SALIDA_DOMICILIO,
     NOMBRE_CARGO_ENTREGA,
@@ -876,11 +877,13 @@ def enviar_a_cocina(
 ):
     """El cliente de una orden en espera llegó y pagó (migración 023): se fija
     el método de pago y la orden pasa a pendiente, ya visible en Cocina.
+    Con preparar_despues (el cliente la quiere más tarde) queda en espera, ya
+    cobrada, hasta que el responsable la envía (POST /{id}/liberar-cocina).
 
-    Validaciones: orden existe (404) -> tienda (403) -> está en espera (409)
-    -> la envía quien la tomó o ROLES_ENVIAR_EN_ESPERA_AJENA (403) -> admin y
-    gerente general no cobran en efectivo (422) -> el efectivo recibido
-    alcanza para el total (422).
+    Validaciones: orden existe (404) -> tienda (403) -> está en espera y sin
+    cobrar (409) -> la cobra quien la tomó o ROLES_ENVIAR_EN_ESPERA_AJENA
+    (403) -> admin y gerente general no cobran en efectivo (422) -> el
+    efectivo recibido alcanza para el total (422).
 
     Desde aquí sigue el flujo de siempre: en efectivo queda pendiente de
     recibir y entra en "Efectivo en mano" de quien la cobra (si no es quien
@@ -895,6 +898,11 @@ def enviar_a_cocina(
         exigir_acceso_a_punto(current_user, orden.punto_id)
         if orden.estado != OrdenEstado.EN_ESPERA:
             raise HTTPException(status_code=409, detail="La orden ya no está en espera")
+        if orden.estado_cobro != ESTADO_COBRO_EN_ESPERA:
+            raise HTTPException(
+                status_code=409,
+                detail="La orden ya está cobrada: la envía a cocina el responsable",
+            )
         if orden.tomada_por != current_user.user_id and current_user.rol not in ROLES_ENVIAR_EN_ESPERA_AJENA:
             raise HTTPException(
                 status_code=403,
@@ -919,9 +927,10 @@ def enviar_a_cocina(
         orden.metodo_pago = body.metodo_pago
         orden.dinero_recibido = float(recibido) if recibido is not None else None
         orden.vuelto = float(recibido - total) if recibido is not None else None
-        orden.estado = OrdenEstado.PENDIENTE
         orden.estado_cobro = ESTADO_COBRO_PENDIENTE if efectivo else ESTADO_COBRO_COBRADA
-        orden.enviada_cocina_at = ahora
+        if not body.preparar_despues:
+            orden.estado = OrdenEstado.PENDIENTE
+            orden.enviada_cocina_at = ahora
         # En efectivo el dinero lo tiene quien cobra: la orden pasa a su
         # nombre para que cuadre en su "Efectivo en mano".
         if efectivo:
@@ -943,6 +952,7 @@ def enviar_a_cocina(
                 "tomada_por_antes": tomada_por_antes,
                 "tomada_por": orden.tomada_por,
                 "transacciones": transacciones,
+                "preparar_despues": body.preparar_despues,
             },
         )
         session.commit()
@@ -958,6 +968,114 @@ def enviar_a_cocina(
             punto_nombre=punto.nombre if punto else None,
             datos_factura=_datos_factura_por_orden(session, [orden.id]).get(orden.id),
         )
+    except HTTPException:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+# Envían a cocina una orden en espera ya cobrada, cuando el cliente la quiere
+# más tarde: lo decide el responsable (2026-12-15).
+ROLES_LIBERAR_ESPERA = ("resp_tienda", "gerente_punto", "gerente_general", "admin")
+
+
+def _imprimir_al_liberar(session, orden: Orden, usuario_id: int) -> tuple:
+    """El papel de Cocina de una orden que estuvo retenida, ya cobrada. Al
+    confirmar su entrega de efectivo no salió (la orden seguía en espera):
+    sale aquí, con el vuelto si falta prepararlo (el ok lo marca preparado).
+    Devuelve (resultado, trabajo_id): encolado, al_confirmar (efectivo aún
+    sin confirmar: sale al confirmar la entrega, como siempre),
+    sin_impresora (el navegador lo imprime) o error. Nunca frena el envío."""
+    if orden.metodo_pago == MetodoPago.EFECTIVO and orden.estado_cobro == ESTADO_COBRO_PENDIENTE:
+        return "al_confirmar", None
+    punto = session.get(PuntoVenta, orden.punto_id)
+    if punto is None or not punto.impresora_activa:
+        return "sin_impresora", None
+    # Import local: domain.impresion importa este módulo (_orden_dict).
+    from foodops.domain.impresion import encolar_ticket_orden, encolar_ticket_vuelto
+    vuelto_por_preparar = (
+        orden.vuelto_monto is not None and orden.vuelto_monto > 0 and orden.vuelto_estado is None
+    )
+    try:
+        with session.begin_nested():
+            if vuelto_por_preparar:
+                vendedor = session.get(Usuario, orden.tomada_por) if orden.tomada_por else None
+                trabajo = encolar_ticket_vuelto(
+                    session, orden, punto, usuario_id,
+                    vendedor_nombre=(vendedor.nombre_completo or vendedor.username) if vendedor else None,
+                    reimpresion=False,
+                )
+            else:
+                trabajo = encolar_ticket_orden(session, orden, punto, usuario_id)
+            trabajo.motivo = MOTIVO_TICKET_LIBERAR_ESPERA
+            session.flush()
+            return "encolado", trabajo.id
+    except Exception:
+        logger.exception("No se pudo encolar el ticket de la orden en espera %s al enviarla a cocina", orden.id)
+        return "error", None
+
+
+@router.post("/{orden_id}/liberar-cocina")
+def liberar_a_cocina(
+    orden_id: int,
+    current_user: TokenData = Depends(requiere_rol(*ROLES_LIBERAR_ESPERA)),
+):
+    """El responsable envía a cocina una orden en espera ya cobrada: el
+    cliente pagó y pidió que se preparara más tarde (2026-12-15).
+
+    Validaciones: rol (403) -> orden existe (404) -> tienda (403) -> está en
+    espera (409) -> ya está cobrada (409; si no, se cobra y se envía con
+    POST /{id}/enviar-cocina). Pasa a pendiente, Cocina cuenta el tiempo
+    desde ahora y sale su papel (_imprimir_al_liberar). Auditoría
+    LIBERAR_ORDEN_EN_ESPERA."""
+    session = Session()
+    try:
+        orden = session.get(Orden, orden_id, with_for_update=True)
+        if not orden:
+            raise HTTPException(status_code=404, detail="Orden no encontrada")
+        exigir_acceso_a_punto(current_user, orden.punto_id)
+        if orden.estado != OrdenEstado.EN_ESPERA:
+            raise HTTPException(status_code=409, detail="La orden ya no está en espera")
+        if orden.estado_cobro == ESTADO_COBRO_EN_ESPERA:
+            raise HTTPException(
+                status_code=409,
+                detail="La orden aún no está cobrada: cóbrala y envíala a cocina",
+            )
+        orden.estado = OrdenEstado.PENDIENTE
+        orden.enviada_cocina_at = datetime.utcnow()
+        impresion, trabajo_id = _imprimir_al_liberar(session, orden, current_user.user_id)
+        registrar_auditoria(
+            session,
+            accion="LIBERAR_ORDEN_EN_ESPERA",
+            entidad="orden",
+            entidad_id=orden.id,
+            usuario_id=current_user.user_id,
+            punto_id=orden.punto_id,
+            detalle={
+                "numero_orden": orden.numero_orden,
+                "metodo_pago": orden.metodo_pago.value if orden.metodo_pago else None,
+                "estado_cobro": orden.estado_cobro,
+                "impresion": impresion,
+                "trabajo_id": trabajo_id,
+            },
+        )
+        session.commit()
+        session.refresh(orden)
+        items = session.execute(
+            select(OrdenItem).where(OrdenItem.orden_id == orden.id)
+        ).scalars().all()
+        tomador = session.get(Usuario, orden.tomada_por) if orden.tomada_por else None
+        punto = session.get(PuntoVenta, orden.punto_id)
+        d = _orden_dict(
+            orden, items,
+            tomada_por_nombre=(tomador.nombre_completo or tomador.username) if tomador else None,
+            punto_nombre=punto.nombre if punto else None,
+            datos_factura=_datos_factura_por_orden(session, [orden.id]).get(orden.id),
+        )
+        d["impresion"] = impresion
+        d["ticket_trabajo_id"] = trabajo_id
+        return d
     except HTTPException:
         session.rollback()
         raise
@@ -1483,8 +1601,10 @@ def reporte_cierre(
             select(Orden).where(
                 Orden.punto_id == punto_id,
                 Orden.created_at >= today_start,
-                # Una orden en espera todavía no es venta.
-                Orden.estado.not_in((OrdenEstado.CANCELADO, OrdenEstado.EN_ESPERA)),
+                # Una orden en espera sin cobrar todavía no es venta; la que
+                # ya se cobró (el cliente la quiere más tarde) sí.
+                Orden.estado != OrdenEstado.CANCELADO,
+                Orden.estado_cobro != ESTADO_COBRO_EN_ESPERA,
             )
         ).scalars().all()
 

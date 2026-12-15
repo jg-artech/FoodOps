@@ -86,7 +86,11 @@
             </p>
           </div>
           <p class="font-black text-gray-800 tabular-nums">{{ formatQ(v.vuelto_monto) }}</p>
-          <button v-if="vueltos.impresora_activa" @click="accionVuelto(v, 'reintentar')"
+          <!-- Pagada y retenida: el ticket con el vuelto sale al enviarla a cocina -->
+          <span v-if="vueltos.impresora_activa && v.estado === 'en_espera'" class="text-xs text-violet-700 font-semibold text-right">
+            ⏰ Sale al enviarla<br>a cocina
+          </span>
+          <button v-else-if="vueltos.impresora_activa" @click="accionVuelto(v, 'reintentar')"
             :disabled="ocupado === `v${v.id}` || ticketEnCola(v)"
             class="bg-gray-800 hover:bg-gray-900 text-white text-xs font-bold px-3 py-2 rounded-lg disabled:opacity-40">
             Reintentar

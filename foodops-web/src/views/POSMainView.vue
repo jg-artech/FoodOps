@@ -81,9 +81,10 @@ const horaActual = ref('')
 let clockTimer = null
 let pollTimer = null
 
-// Órdenes de hoy sin canceladas (como el Dashboard, 46a4b03) ni en espera:
-// una orden en espera todavía no es venta (migración 023).
-const ordenesValidas = computed(() => ordenes.value.filter(o => !['cancelado', 'en_espera'].includes(o.estado)))
+// Órdenes de hoy sin canceladas (como el Dashboard, 46a4b03) ni en espera
+// sin cobrar: todavía no son venta (migración 023). La que ya se cobró y el
+// cliente quiere más tarde sí cuenta.
+const ordenesValidas = computed(() => ordenes.value.filter(o => o.estado !== 'cancelado' && o.estado_cobro !== 'en_espera'))
 
 const stats = computed(() => ({
   pendiente: ordenes.value.filter(o => o.estado === 'pendiente').length,

@@ -4,7 +4,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  cuerpoEnvio, enEsperaVisibles, errorEnvio, metodosPara, puedeEnviarACocina, vueltoEnvio,
+  cuerpoEnvio, enEsperaVisibles, errorEnvio, estaPagada, metodosPara, puedeEnviarACocina, puedeLiberar,
+  vueltoEnvio,
 } from '../src/utils/ordenEnEspera.js'
 
 const vendedor = { user_id: 10, rol: 'tomador_orden' }
@@ -13,9 +14,11 @@ const responsable = { user_id: 20, rol: 'resp_tienda' }
 const cocinero = { user_id: 30, rol: 'cocinero' }
 const admin = { user_id: 1, rol: 'admin' }
 
-const propia = { id: 1, estado: 'en_espera', tomada_por: 10, created_at: '2026-12-15 18:10:00' }
-const ajena = { id: 2, estado: 'en_espera', tomada_por: 11, created_at: '2026-12-15 17:50:00' }
-const enviada = { id: 3, estado: 'pendiente', tomada_por: 10, created_at: '2026-12-15 17:00:00' }
+const propia = { id: 1, estado: 'en_espera', estado_cobro: 'en_espera', tomada_por: 10, created_at: '2026-12-15 18:10:00' }
+const ajena = { id: 2, estado: 'en_espera', estado_cobro: 'en_espera', tomada_por: 11, created_at: '2026-12-15 17:50:00' }
+const enviada = { id: 3, estado: 'pendiente', estado_cobro: 'cobrada', tomada_por: 10, created_at: '2026-12-15 17:00:00' }
+// Pagada y retenida: el cliente la quiere más tarde.
+const pagada = { id: 4, estado: 'en_espera', estado_cobro: 'pendiente_recibir', tomada_por: 10, created_at: '2026-12-15 17:30:00' }
 
 test('la envía quien la tomó o un responsable; nadie envía una que ya salió', () => {
   assert.equal(puedeEnviarACocina(vendedor, propia), true)
@@ -27,9 +30,9 @@ test('la envía quien la tomó o un responsable; nadie envía una que ya salió'
 })
 
 test('el vendedor ve solo las suyas; el responsable, todas, las más viejas primero', () => {
-  const todas = [propia, ajena, enviada]
-  assert.deepEqual(enEsperaVisibles(todas, vendedor).map((o) => o.id), [1])
-  assert.deepEqual(enEsperaVisibles(todas, responsable).map((o) => o.id), [2, 1])
+  const todas = [propia, ajena, enviada, pagada]
+  assert.deepEqual(enEsperaVisibles(todas, vendedor).map((o) => o.id), [4, 1])
+  assert.deepEqual(enEsperaVisibles(todas, responsable).map((o) => o.id), [4, 2, 1])
   assert.deepEqual(enEsperaVisibles(null, responsable), [])
 })
 
@@ -47,8 +50,20 @@ test('validación y cuerpo del envío', () => {
   assert.equal(errorEnvio({ metodo: 'tarjeta', recibido: 10, total: 150 }), '')
   assert.equal(vueltoEnvio(150, 200), 50)
   assert.equal(vueltoEnvio(150, ''), 0)
-  assert.deepEqual(cuerpoEnvio('efectivo', 200), { metodo_pago: 'efectivo', dinero_recibido: '200.00' })
-  assert.deepEqual(cuerpoEnvio('efectivo', ''), { metodo_pago: 'efectivo' })
+  assert.deepEqual(cuerpoEnvio('efectivo', 200),
+    { metodo_pago: 'efectivo', preparar_despues: false, dinero_recibido: '200.00' })
+  assert.deepEqual(cuerpoEnvio('efectivo', ''), { metodo_pago: 'efectivo', preparar_despues: false })
   // Con tarjeta no se manda el "paga con" aunque quedara escrito (422).
-  assert.deepEqual(cuerpoEnvio('tarjeta', 200), { metodo_pago: 'tarjeta' })
+  assert.deepEqual(cuerpoEnvio('tarjeta', 200, true), { metodo_pago: 'tarjeta', preparar_despues: true })
+})
+
+test('pagada y en espera: no se cobra otra vez y la envía solo el responsable', () => {
+  assert.equal(estaPagada(pagada), true)
+  assert.equal(estaPagada(propia), false)
+  assert.equal(puedeEnviarACocina(vendedor, pagada), false)
+  assert.equal(puedeEnviarACocina(responsable, pagada), false)
+  assert.equal(puedeLiberar(vendedor, pagada), false)
+  assert.equal(puedeLiberar(responsable, pagada), true)
+  assert.equal(puedeLiberar(responsable, propia), false)
+  assert.equal(puedeLiberar(responsable, enviada), false)
 })

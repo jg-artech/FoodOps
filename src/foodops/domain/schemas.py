@@ -309,6 +309,10 @@ class EnviarCocinaRequest(BaseModel):
     metodo_pago: MetodoPago
     # "Paga con", solo en efectivo; el vuelto lo calcula el servidor.
     dinero_recibido: Optional[Precio] = None
+    # El cliente paga ahora y la quiere más tarde: la orden queda en espera,
+    # ya cobrada, hasta que el responsable la envía a cocina
+    # (POST /api/ordenes/{id}/liberar-cocina).
+    preparar_despues: bool = False
 
     @model_validator(mode="after")
     def _recibido_solo_en_efectivo(self):

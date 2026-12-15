@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
-from foodops.db.models import AuditLog, Empresa, Orden, TransaccionVenta
+from foodops.db.models import AuditLog, Empresa, Orden, TrabajoImpresion, TransaccionVenta
 from foodops.db.models_caja import ItemInventario
 from foodops.db.models_stock import ProductoComponente, ProductoMenu, TransaccionComponente
 from foodops.utils import timeutils
@@ -28,7 +28,9 @@ from tests.integration.test_entregas_efectivo import (
     _crear_tienda,
     _entregar,
     _leer,
+    _pendientes_agente,
     _resolver,
+    _resultado,
 )
 
 
@@ -99,11 +101,34 @@ def _transaccion(api, quien, orden_id, producto, **extra):
     return api.post("/api/ordenes/transacciones/", json=body, headers=_auth(quien))
 
 
-def _enviar(api, quien, orden_id, metodo, recibido=None):
-    body = {"metodo_pago": metodo}
+def _enviar(api, quien, orden_id, metodo, recibido=None, *, despues=False):
+    body = {"metodo_pago": metodo, "preparar_despues": despues}
     if recibido is not None:
         body["dinero_recibido"] = recibido
     return api.post(f"/api/ordenes/{orden_id}/enviar-cocina", json=body, headers=_auth(quien))
+
+
+def _liberar(api, quien, orden_id):
+    return api.post(f"/api/ordenes/{orden_id}/liberar-cocina", headers=_auth(quien))
+
+
+def _trabajos(S, orden_id):
+    s = S()
+    try:
+        return s.execute(select(TrabajoImpresion).where(
+            TrabajoImpresion.orden_id == orden_id, TrabajoImpresion.tipo != "abrir_cajon",
+        ).order_by(TrabajoImpresion.id)).scalars().all()
+    finally:
+        s.close()
+
+
+@pytest.fixture
+def tienda_imp(S, empresa, api):
+    t = _crear_tienda(S, empresa, impresora=True)
+    r = api.post(f"/api/puntos-venta/{t['punto']}/regenerar-token-agente", headers=_auth(t["admin"]))
+    assert r.status_code == 200, r.text
+    t["token"] = r.json()["token"]
+    return t
 
 
 def _en_espera(api, t, producto, quien=None):
@@ -326,3 +351,106 @@ def test_el_reporte_del_dia_no_la_cuenta(api, S, tienda, producto):
     r = api.get(f"/api/ordenes/reporte/{t['punto']}", headers=_auth(t["gerente_punto"]))
     assert r.status_code == 200, r.text
     assert (r.json()["total_ordenes"], r.json()["total_dinero"]) == (1, 75.0)
+
+
+# ---------------------------------------------------------------------------
+# Pagada ahora, preparada más tarde (2026-12-15): el cliente paga y pide que
+# la tengan lista horas después. Queda en espera, ya cobrada, hasta que el
+# responsable la envía a cocina.
+# ---------------------------------------------------------------------------
+
+def test_pagada_con_tarjeta_queda_en_espera_hasta_que_el_responsable_la_envia(api, S, tienda, producto):
+    t = tienda
+    oid = _en_espera(api, t, producto)
+    assert _transaccion(api, t["vendedor"], oid, producto).status_code == 200
+    r = _enviar(api, t["vendedor"], oid, "tarjeta", despues=True)
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert (o["estado"], o["estado_cobro"], o["enviada_cocina_at"]) == ("en_espera", "cobrada", None)
+    # Ya es venta (con sus componentes), pero no va a Cocina.
+    [tx] = _transacciones(S, oid)
+    assert (tx.estado, tx.metodo_pago) == ("completada", "tarjeta")
+    assert _componentes(S, tx.id) == 4
+    r = api.put(f"/api/ordenes/{oid}/status", json={"estado": "preparando"}, headers=_auth(t["cocinero"]))
+    assert r.status_code == 409, r.text
+    # No se cobra dos veces, y el cierre la sigue marcando, como pagada.
+    assert _enviar(api, t["vendedor"], oid, "tarjeta").status_code == 409
+    [b] = _bloqueos(api, t)["ORDENES_EN_ESPERA"]["ordenes"]
+    assert (b["id"], b["pagada"]) == (oid, True)
+
+    # La envía el responsable, no el vendedor.
+    for quien in (t["vendedor"], t["cocinero"]):
+        assert _liberar(api, quien, oid).status_code == 403
+    r = _liberar(api, t["resp"], oid)
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert (o["estado"], o["impresion"]) == ("pendiente", "sin_impresora")
+    assert o["enviada_cocina_at"] is not None
+    assert "ORDENES_EN_ESPERA" not in _bloqueos(api, t)
+    assert _liberar(api, t["resp"], oid).status_code == 409
+
+
+def test_no_se_libera_sin_cobrar(api, S, tienda, producto):
+    t = tienda
+    oid = _en_espera(api, t, producto)
+    r = _liberar(api, t["resp"], oid)
+    assert r.status_code == 409, r.text
+    assert "no está cobrada" in r.json()["detail"]
+
+
+def test_pagada_en_efectivo_el_dinero_llega_al_responsable_y_el_papel_sale_al_enviarla(api, S, tienda_imp, producto):
+    t = tienda_imp
+    oid = _en_espera(api, t, producto)
+    r = _enviar(api, t["vendedor"], oid, "efectivo", "200.00", despues=True)
+    assert r.status_code == 200, r.text
+    assert (r.json()["estado"], r.json()["estado_cobro"]) == ("en_espera", "pendiente_recibir")
+
+    # El vendedor entrega el efectivo y el cajero confirma: no sale papel,
+    # la orden sigue en espera.
+    r = api.get("/api/caja/ordenes-por-entregar", headers=_auth(t["vendedor"]))
+    assert oid in [x["id"] for x in r.json()["ordenes"]], r.text
+    r = _entregar(api, t["vendedor"], [oid], 200)
+    assert r.status_code == 200, r.text
+    assert _resolver(api, t["resp"], r.json()["id"]).status_code == 200
+    o = _leer(S, Orden, oid)
+    assert (o.estado.value, o.estado_cobro, float(o.vuelto_monto), o.vuelto_estado) == (
+        "en_espera", "cobrada", 50.0, None)
+    assert _trabajos(S, oid) == []
+    # Caja no reimprime el vuelto antes de tiempo: sale al enviarla.
+    r = api.post(f"/api/caja/vueltos/{oid}/reintentar", headers=_auth(t["resp"]))
+    assert r.status_code == 409, r.text
+    assert _trabajos(S, oid) == []
+
+    # Al enviarla sale un solo papel, con el vuelto; su ok lo marca preparado.
+    r = _liberar(api, t["resp"], oid)
+    assert r.status_code == 200, r.text
+    assert r.json()["impresion"] == "encolado"
+    [trabajo] = _trabajos(S, oid)
+    assert (trabajo.tipo, trabajo.motivo, trabajo.id) == ("ticket_vuelto", "liberar_espera", r.json()["ticket_trabajo_id"])
+    pendientes = _pendientes_agente(api, t)
+    assert trabajo.id in [p["id"] for p in pendientes]
+    _resultado(api, t, trabajo.id, "ok")
+    assert _leer(S, Orden, oid).vuelto_estado == "preparado"
+
+
+def test_pagada_en_efectivo_sin_confirmar_el_papel_sale_al_confirmar(api, S, tienda_imp, producto):
+    t = tienda_imp
+    oid = _en_espera(api, t, producto)
+    assert _enviar(api, t["vendedor"], oid, "efectivo", "150.00", despues=True).status_code == 200
+    r = _liberar(api, t["resp"], oid)
+    assert r.status_code == 200, r.text
+    assert r.json()["impresion"] == "al_confirmar"
+    assert _trabajos(S, oid) == []
+    r = _entregar(api, t["vendedor"], [oid], 150)
+    assert _resolver(api, t["resp"], r.json()["id"]).status_code == 200
+    [trabajo] = _trabajos(S, oid)
+    assert trabajo.tipo == "ticket"
+
+
+def test_pagada_en_espera_cuenta_en_el_reporte_del_dia(api, S, tienda, producto):
+    t = tienda
+    oid = _en_espera(api, t, producto)
+    _en_espera(api, t, producto)
+    assert _enviar(api, t["vendedor"], oid, "tarjeta", despues=True).status_code == 200
+    r = api.get(f"/api/ordenes/reporte/{t['punto']}", headers=_auth(t["gerente_punto"]))
+    assert (r.json()["total_ordenes"], r.json()["total_dinero"]) == (1, 150.0)

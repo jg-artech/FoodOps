@@ -431,6 +431,18 @@ enviarla a cocina se imprime como cualquier orden nueva (botón "Imprimir
 ticket" de la ventana de cobro, igual que en Nueva orden); en efectivo, el
 papel con el cobro confirmado sale después, al confirmar la entrega por lote.
 
+**Pagada y preparada más tarde (2026-12-15).** Si al cobrarla el cliente la
+quiere más tarde (preparar_despues), la orden queda en espera ya cobrada y no
+imprime nada hasta que el responsable la envía a cocina (POST
+/api/ordenes/{id}/liberar-cocina). Confirmar su entrega de efectivo no encola
+papel (la orden sigue en espera) y Caja no reintenta su vuelto (409). Al
+enviarla sale un solo papel con motivo liberar_espera: ticket_vuelto con el
+ticket detallado si su vuelto falta por preparar (el ok del agente lo marca
+preparado), ticket detallado si no. En efectivo todavía sin confirmar no sale
+nada al enviarla: el papel sale al confirmar la entrega, como siempre. Sin
+impresora, el navegador imprime el ticket al enviarla. El encolado va en su
+SAVEPOINT y nunca frena el envío.
+
 **Domicilio en efectivo (2026-12-15).** El piloto cobra al dejar la orden y
 trae el dinero después, así que una orden a domicilio en efectivo pasa a LISTO
 y a ENTREGADO sin cobro confirmado (`cobra_al_entregar()` en

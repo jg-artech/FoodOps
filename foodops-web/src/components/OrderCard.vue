@@ -11,8 +11,9 @@
           {{ etiquetaEstado(orden.estado).toUpperCase() }}
         </span>
         <span v-if="orden.estado === 'en_espera'"
-          class="text-xs font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-700">
-          📞 paga al llegar
+          class="text-xs font-bold px-2 py-0.5 rounded-full"
+          :class="orden.estado_cobro === 'en_espera' ? 'bg-violet-100 text-violet-700' : 'bg-green-100 text-green-700'">
+          {{ orden.estado_cobro === 'en_espera' ? '📞 paga al llegar' : '✅ pagada · la quiere más tarde' }}
         </span>
         <!-- Una cancelada conserva pendiente_recibir, pero ya no hay cobro que esperar. -->
         <span v-if="orden.estado_cobro === 'pendiente_recibir' && orden.estado !== 'cancelado'"

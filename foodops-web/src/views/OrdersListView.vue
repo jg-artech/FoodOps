@@ -30,6 +30,8 @@
       </button>
     </div>
 
+    <EstadoImpresionTicket :impresion="liberacion.impresion" class="mb-3" />
+
     <!-- Lista -->
     <div v-if="loading" class="text-center py-12 text-gray-400">Cargando...</div>
     <div v-else-if="ordenesFiltradas.length === 0" class="text-center py-12 text-gray-400">
@@ -71,7 +73,13 @@
           <!-- En espera (023): quien la tomó o el responsable la cobra y la envía -->
           <button v-if="puedeEnviarACocina(auth.user, orden)" @click="ordenAEnviar = orden"
             class="text-xs bg-violet-600 hover:bg-violet-700 text-white px-2 py-1 rounded font-medium">
-            💵 Cobrar y enviar
+            💵 Cobrar
+          </button>
+          <!-- Ya cobrada y retenida: el responsable decide cuándo va a cocina -->
+          <button v-if="puedeLiberar(auth.user, orden)" @click="liberarOrden(orden)"
+            :disabled="liberacion.enviandoId === orden.id"
+            class="text-xs bg-green-600 hover:bg-green-700 text-white px-2 py-1 rounded font-medium disabled:opacity-40">
+            🍳 Enviar a cocina
           </button>
           <!-- Teléfono y dirección (domicilio o pasa a recoger), hasta entregarla -->
           <button v-if="puedeEditarEntrega(auth.user, orden)" @click="ordenAEditar = orden"
@@ -99,7 +107,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/store/index'
 import OrderCard from '@/components/OrderCard.vue'
@@ -112,7 +120,9 @@ import CancelarOrdenModal from '@/components/CancelarOrdenModal.vue'
 import EnviarACocinaModal from '@/components/EnviarACocinaModal.vue'
 import EditarEntregaModal from '@/components/EditarEntregaModal.vue'
 import { puedeEditarEntrega } from '@/utils/datosEntrega.js'
-import { puedeEnviarACocina } from '@/utils/ordenEnEspera.js'
+import { puedeEnviarACocina, puedeLiberar } from '@/utils/ordenEnEspera.js'
+import { useLiberarCocina } from '@/utils/liberarCocina.js'
+import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 
 const auth = useAuthStore()
 const ordenes = ref([])
@@ -168,6 +178,11 @@ const ordenACancelar = ref(null)
 // Orden en espera que se cobra y se envía a cocina (023), y corrección de
 // los datos de entrega: la tarjeta toma lo que devuelve el servidor.
 const ordenAEnviar = ref(null)
+const liberacion = reactive(useLiberarCocina())
+async function liberarOrden(orden) {
+  const data = await liberacion.liberar(orden)
+  if (data) Object.assign(orden, data)
+}
 const ordenAEditar = ref(null)
 function alEnviar(data) {
   const orden = ordenes.value.find((o) => o.id === data.id)

@@ -3,7 +3,7 @@
     <div class="bg-white rounded-2xl w-full max-w-md p-5 shadow-2xl max-h-[95vh] overflow-y-auto">
       <!-- ───── Cobro ───── -->
       <template v-if="!enviada">
-        <p class="font-black text-lg text-gray-800">Cobrar y enviar a cocina</p>
+        <p class="font-black text-lg text-gray-800">Cobrar orden en espera</p>
         <p class="text-sm text-gray-500 mb-1">
           {{ orden.numero_orden }} · {{ orden.cliente_nombre || 'Sin nombre' }}
           <span v-if="orden.cliente_telefono"> · 📞 {{ orden.cliente_telefono }}</span>
@@ -46,6 +46,16 @@
           </div>
         </div>
 
+        <!-- El cliente paga ahora y la quiere más tarde: queda en espera, ya
+             cobrada, y el responsable decide cuándo va a Cocina. -->
+        <label class="flex items-start gap-3 bg-violet-50 border border-violet-200 rounded-xl p-3 mb-4 cursor-pointer">
+          <input v-model="prepararDespues" type="checkbox" class="w-5 h-5 mt-0.5 accent-violet-600" />
+          <span class="text-sm text-violet-900">
+            <span class="font-bold">⏰ El cliente la quiere más tarde</span><br>
+            <span class="text-xs">Queda cobrada y en espera; el responsable la envía a cocina cuando toque prepararla.</span>
+          </span>
+        </label>
+
         <p v-if="aviso && metodo" class="text-red-500 text-sm mb-3">{{ aviso }}</p>
         <p v-if="errorMsg" class="text-red-500 text-sm mb-3">{{ errorMsg }}</p>
 
@@ -56,7 +66,7 @@
           </button>
           <button type="button" @click="enviar" :disabled="!!aviso || enviando"
             class="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-xl transition disabled:opacity-40">
-            {{ enviando ? 'Enviando...' : '🍳 Enviar a cocina' }}
+            {{ enviando ? 'Guardando...' : prepararDespues ? '💵 Cobrar y dejar en espera' : '🍳 Enviar a cocina' }}
           </button>
         </div>
       </template>
@@ -64,9 +74,12 @@
       <!-- ───── Enviada ───── -->
       <template v-else>
         <div class="text-center">
-          <div class="text-5xl mb-2">✅</div>
-          <p class="font-black text-lg text-gray-800">Enviada a cocina</p>
+          <div class="text-5xl mb-2">{{ retenida ? '⏰' : '✅' }}</div>
+          <p class="font-black text-lg text-gray-800">{{ retenida ? 'Cobrada: queda en espera' : 'Enviada a cocina' }}</p>
           <p class="text-sm text-gray-500 mb-3">{{ enviada.numero_orden }} · {{ enviada.cliente_nombre }}</p>
+          <p v-if="retenida" class="text-xs text-violet-800 bg-violet-50 border border-violet-200 rounded-xl px-3 py-2 mb-3 text-left">
+            No va a Cocina todavía: el responsable la envía cuando toque prepararla. El ticket sale entonces.
+          </p>
         </div>
         <div v-if="enviada.metodo_pago === 'efectivo'" class="bg-green-50 border border-green-200 rounded-xl p-3 mb-3 text-sm">
           <p v-if="enviada.dinero_recibido" class="flex justify-between">
@@ -81,7 +94,7 @@
           </p>
         </div>
         <div class="flex flex-col gap-3">
-          <button type="button" @click="impresion.imprimir(enviada)" :disabled="impresion.enviando"
+          <button v-if="!retenida" type="button" @click="impresion.imprimir(enviada)" :disabled="impresion.enviando"
             class="bg-gray-800 hover:bg-gray-900 text-white font-bold py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-60">
             🖨️ Imprimir ticket
           </button>
@@ -123,6 +136,9 @@ const recibido = ref('')
 const enviando = ref(false)
 const errorMsg = ref('')
 const enviada = ref(null)
+const prepararDespues = ref(false)
+// Cobrada pero retenida: su ticket sale cuando el responsable la envía.
+const retenida = computed(() => enviada.value?.estado === 'en_espera')
 const impresion = reactive(useImpresionTicket())
 onUnmounted(() => impresion.limpiar())
 
@@ -135,7 +151,7 @@ async function enviar() {
   errorMsg.value = ''
   try {
     const { data } = await api.post(`/api/ordenes/${props.orden.id}/enviar-cocina`,
-      cuerpoEnvio(metodo.value, recibido.value))
+      cuerpoEnvio(metodo.value, recibido.value, prepararDespues.value))
     enviada.value = data
     emit('enviada', data)
   } catch (e) {

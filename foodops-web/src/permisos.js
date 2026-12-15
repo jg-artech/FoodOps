@@ -32,6 +32,12 @@ export const ROLES_ENVIAR_EN_ESPERA_AJENA = [
   'resp_tienda', 'gerente_punto', 'gerente_general', 'admin',
 ]
 
+// router_ordenes.py: ROLES_LIBERAR_ESPERA. Envían a cocina una orden en
+// espera ya cobrada (el cliente pagó y la quiere más tarde).
+export const ROLES_LIBERAR_ESPERA = [
+  'resp_tienda', 'gerente_punto', 'gerente_general', 'admin',
+]
+
 // router_ordenes.py: _ROLES_CANCELAR_COCINA (los mismos que confirman cobros).
 // Cancelan con motivo y contraseña, en cocina y en Órdenes (POS).
 export const ROLES_CANCELAR_COCINA = ROLES_CONFIRMAR_COBRO

@@ -35,6 +35,7 @@ from foodops.db.models import (
 # Mismo patrón que router_gerencia.py importando de router_stock: reutiliza
 # el valor en vez de duplicar el literal "cobrada" en dos archivos.
 from foodops.api.router_ordenes import ESTADO_COBRO_COBRADA, ESTADO_COBRO_PENDIENTE
+from foodops.db.models import ESTADO_COBRO_EN_ESPERA
 from foodops.core.permisos_ordenes import exigir_rol_con_efectivo
 from foodops.db.models_caja import (
     ENTREGA_CONFIRMADA,
@@ -769,9 +770,10 @@ def _bloqueos_cierre(session, caja: CajaDiaria, punto_id: int) -> list[dict]:
             bloqueos.append({"codigo": codigo, "cantidad": int(cantidad),
                              "status_code": status_code, "mensaje": mensaje})
 
-    # Órdenes en espera (migración 023): el cliente no llegó a pagarlas. Se
-    # envían a cocina si llegó, o el responsable las cancela. Van primero:
-    # al enviarse en efectivo pasan a pendiente de recibir.
+    # Órdenes en espera (migración 023): sin cobrar, el cliente no llegó a
+    # pagarlas (se cobran y se envían, o el responsable las cancela); ya
+    # cobradas, el responsable no las envió a cocina. Van primero: al
+    # enviarse en efectivo pasan a pendiente de recibir.
     en_espera = session.execute(
         select(Orden).where(
             Orden.punto_id == punto_id,
@@ -789,6 +791,7 @@ def _bloqueos_cierre(session, caja: CajaDiaria, punto_id: int) -> list[dict]:
                 "cliente_nombre": o.cliente_nombre,
                 "estado": o.estado.value,
                 "total": float(o.total),
+                "pagada": o.estado_cobro != ESTADO_COBRO_EN_ESPERA,
             }
             for o in en_espera
         ]
@@ -1853,9 +1856,10 @@ def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
             Orden.punto_id == caja.punto_id,
             Orden.created_at >= desde,
             Orden.created_at <= hasta,
-            # Una orden en espera aún no es venta (el cierre no pasa con
-            # alguna, pero el reporte no depende de eso).
-            Orden.estado.not_in((OrdenEstado.CANCELADO, OrdenEstado.EN_ESPERA)),
+            # Una orden en espera sin cobrar aún no es venta (el cierre no
+            # pasa con alguna, pero el reporte no depende de eso).
+            Orden.estado != OrdenEstado.CANCELADO,
+            Orden.estado_cobro != ESTADO_COBRO_EN_ESPERA,
         ).order_by(Orden.created_at, Orden.id)
     ).scalars().all()
     por_metodo: dict = {}
