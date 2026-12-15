@@ -49,16 +49,16 @@
       <div v-for="b in bloqueos" :key="b.codigo" class="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-800">
         <p class="font-bold mb-1">⚠️ {{ tituloBloqueo(b) }}</p>
         <p v-if="ACCIONES[b.codigo]?.ayuda" class="text-xs mb-1">{{ ACCIONES[b.codigo].ayuda }}</p>
-        <!-- Vueltos sin entregar: cada orden lleva a donde está su botón. -->
+        <!-- Vueltos sin entregar y órdenes en espera: cada orden lleva a donde está su botón. -->
         <ul v-if="b.ordenes?.length" class="mt-2 space-y-1">
           <li v-for="o in b.ordenes" :key="o.id" class="flex items-center justify-between gap-2 bg-white/70 rounded-lg px-3 py-2">
             <span class="min-w-0 truncate">
               <span class="font-semibold">{{ o.numero_orden }}</span> · {{ o.cliente_nombre || 'Sin nombre' }}
-              <span class="text-xs opacity-70">({{ o.estado }})</span>
+              <span class="text-xs opacity-70">({{ etiquetaEstado(o.estado) }})</span>
             </span>
             <span class="flex items-center gap-3 shrink-0">
-              <span class="font-bold tabular-nums">{{ formatQ(o.vuelto ?? 0) }}</span>
-              <RouterLink :to="rutaVuelto(o)" class="underline font-semibold text-xs">{{ enlaceVuelto(o) }}</RouterLink>
+              <span class="font-bold tabular-nums">{{ formatQ(o.vuelto ?? o.total ?? 0) }}</span>
+              <RouterLink :to="rutaOrden(o)" class="underline font-semibold text-xs">{{ enlaceOrden(o) }}</RouterLink>
             </span>
           </li>
         </ul>
@@ -137,6 +137,7 @@
 
 <script setup>
 import { formatQ } from '@/utils/moneda.js'
+import { etiquetaEstado } from '@/utils/ordenes.js'
 import {
   DENOMINACIONES, cantidadValida, claveDenominacion, lineasArqueo, subtotalCentavos, totalArqueo,
 } from '@/utils/arqueo.js'
@@ -168,6 +169,10 @@ const puedeCerrar = computed(() => Array.isArray(bloqueos.value) && bloqueos.val
 // Qué hacer con cada bloqueo. Un código nuevo del backend se muestra igual,
 // con su mensaje y sin enlace.
 const ACCIONES = {
+  ORDENES_EN_ESPERA: {
+    ayuda: 'El cliente no llegó a pagar: si llegó, cóbrala y envíala a cocina; si no, cancélala desde Órdenes.',
+    ruta: { path: '/pos/ordenes', query: { periodo: 'todas', tab: 'en_espera' } }, enlace: 'Ir a Órdenes →',
+  },
   ENTREGAS_PENDIENTES: {
     ayuda: 'Confírmalas o recházalas antes de cerrar.',
     ruta: '/caja/cobros-pendientes', enlace: 'Ir a Cobros pendientes →',
@@ -191,12 +196,14 @@ const ACCIONES = {
 }
 
 // "Vuelto entregado" está en Cocina (pendiente o preparando) y en Órdenes
-// del POS solo con la orden en listo.
-function rutaVuelto(o) {
+// del POS solo con la orden en listo. Una orden en espera se cobra o se
+// cancela en Órdenes.
+function rutaOrden(o) {
   if (o.estado === 'pendiente' || o.estado === 'preparando') return '/cocina'
-  return { path: '/pos/ordenes', query: { periodo: 'todas', tab: o.estado === 'listo' ? 'listo' : 'todas', q: o.numero_orden } }
+  const tab = ['listo', 'en_espera'].includes(o.estado) ? o.estado : 'todas'
+  return { path: '/pos/ordenes', query: { periodo: 'todas', tab, q: o.numero_orden } }
 }
-function enlaceVuelto(o) {
+function enlaceOrden(o) {
   return o.estado === 'pendiente' || o.estado === 'preparando' ? 'Ir a Cocina →' : 'Ir a Órdenes →'
 }
 

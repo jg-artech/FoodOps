@@ -201,6 +201,9 @@ async function enviar() {
   }
 }
 
+// POSMainView la refresca cuando una orden en espera se cobra en efectivo.
+defineExpose({ cargar })
+
 onMounted(() => {
   cargar()
   timer = setInterval(cargar, 15000)

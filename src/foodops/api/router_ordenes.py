@@ -38,11 +38,13 @@ from foodops.core.permisos_ordenes import (
 )
 from foodops.utils.timeutils import hoy_local, limites_hoy_guatemala, local_day_bounds
 from foodops.db.models import (
+    ESTADO_COBRO_EN_ESPERA,
     ITEM_TIPO_ENTREGA,
     ITEM_TIPO_PRODUCTO,
     MOTIVO_TICKET_SALIDA_DOMICILIO,
     NOMBRE_CARGO_ENTREGA,
     TOPE_CARGO_ENTREGA_DEFAULT,
+    TRANSACCION_EN_ESPERA,
     VUELTO_ENTREGADO,
     VUELTO_PREPARADO,
     VUELTO_PREPARADO_MANUAL,
@@ -65,6 +67,8 @@ from foodops.domain.schemas import (
     CancelarCocinaRequest,
     CrearTransaccionRequest,
     DatosFacturaRequest,
+    EnviarCocinaRequest,
+    ItemTransaccion,
     OrdenCreate,
     ResponsableCocinaRequest,
 )
@@ -276,6 +280,8 @@ def _orden_dict(
             else None
         ),
         "en_preparacion_at": str(o.en_preparacion_at) if o.en_preparacion_at else None,
+        # Orden que estuvo en espera (023): hora en que se cobró y se envió a cocina.
+        "enviada_cocina_at": str(o.enviada_cocina_at) if o.enviada_cocina_at else None,
         "exige_responsable_cocina": bool(o.exige_responsable_cocina),
         # Objeto de _datos_factura_dict, o None si la orden no tiene fila
         # (equivale a requiere_factura = false).
@@ -393,19 +399,24 @@ def crear_orden(
             cliente_nombre=orden.cliente_nombre,
             cliente_telefono=orden.cliente_telefono,
             cliente_direccion=orden.cliente_direccion,
-            metodo_pago=MetodoPago(orden.metodo_pago),
+            # Una orden en espera no tiene método hasta enviarse a cocina.
+            metodo_pago=MetodoPago(orden.metodo_pago) if orden.metodo_pago is not None else None,
             total=total,
             es_domicilio=orden.es_domicilio,
             notas_especiales=orden.notas_especiales,
             dinero_recibido=float(orden.dinero_recibido) if orden.dinero_recibido is not None else None,
             vuelto=float(orden.vuelto) if orden.vuelto is not None else None,
-            estado=OrdenEstado.PENDIENTE,
+            # En espera (el cliente paga al llegar a recogerla): no va a
+            # Cocina hasta POST /{id}/enviar-cocina.
+            estado=OrdenEstado.EN_ESPERA if orden.en_espera else OrdenEstado.PENDIENTE,
             # En efectivo, el cobro queda pendiente de que el responsable
             # confirme lo que recibió de verdad (ver confirmar_cobro_efectivo
             # más abajo). Tarjeta/transferencia se confirman al momento, no
             # hay entrega física de efectivo que esperar.
             estado_cobro=(
-                ESTADO_COBRO_PENDIENTE
+                ESTADO_COBRO_EN_ESPERA
+                if orden.en_espera
+                else ESTADO_COBRO_PENDIENTE
                 if orden.metodo_pago == MetodoPago.EFECTIVO
                 else ESTADO_COBRO_COBRADA
             ),
@@ -620,6 +631,12 @@ _ESTADOS_QUE_EXIGEN_RESPONSABLE = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
 # el efectivo; la orden pasa a cobrada al confirmarse su entrega por lote.
 # Excepción: domicilio en efectivo (cobra_al_entregar).
 _ESTADOS_QUE_EXIGEN_COBRO = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
+# Una orden en espera no está en Cocina: no se prepara, no se le asigna
+# responsable ni cambia de estado hasta enviarse (POST /{id}/enviar-cocina).
+MSG_ORDEN_EN_ESPERA = (
+    "La orden está en espera: va a cocina cuando el cliente llega, la paga "
+    "y el vendedor la envía"
+)
 # Con la orden en estos estados ya no se cambia el responsable.
 _ESTADOS_SIN_CAMBIO_DE_RESPONSABLE = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO, OrdenEstado.CANCELADO)
 
@@ -646,6 +663,8 @@ def asignar_responsable_cocina(
         if not orden:
             raise HTTPException(status_code=404, detail="Orden no encontrada")
         exigir_acceso_a_punto(current_user, orden.punto_id)
+        if orden.estado == OrdenEstado.EN_ESPERA:
+            raise HTTPException(status_code=409, detail=MSG_ORDEN_EN_ESPERA)
         if orden.estado in _ESTADOS_SIN_CAMBIO_DE_RESPONSABLE:
             raise HTTPException(
                 status_code=409,
@@ -721,6 +740,8 @@ def actualizar_estado_orden(
     - preparando/listo/pendiente: ROLES_MARCAR_LISTO; entregado:
       ROLES_MARCAR_ENTREGADO (el repartidor solo entrega).
     - Una orden cancelada no se reactiva: 409.
+    - Una orden en espera no cambia de estado (409) y ninguna vuelve a
+      en_espera (409): sale de la espera solo por POST /{id}/enviar-cocina.
     - listo/entregado sin cobro confirmado (estado_cobro distinto de
       cobrada): 409, en cualquier método de pago, salvo domicilio en efectivo
       (cobra_al_entregar). Al pasar esa orden a listo sin cobro sale su
@@ -740,6 +761,8 @@ def actualizar_estado_orden(
                 "o en Órdenes del POS (/cancelar), con motivo y contraseña"
             ),
         )
+    if nuevo_estado_enum == OrdenEstado.EN_ESPERA:
+        raise HTTPException(status_code=409, detail="Una orden no vuelve a quedar en espera")
     if current_user.rol not in ROLES_CAMBIAR_ESTADO_COCINA:
         raise HTTPException(status_code=403, detail="No autorizado para cambiar el estado de cocina")
     if current_user.rol not in _ROLES_POR_ESTADO_DESTINO[nuevo_estado_enum]:
@@ -756,6 +779,8 @@ def actualizar_estado_orden(
         exigir_acceso_a_punto(current_user, orden.punto_id)
         if orden.estado == OrdenEstado.CANCELADO:
             raise HTTPException(status_code=409, detail="La orden está cancelada y no se puede reactivar")
+        if orden.estado == OrdenEstado.EN_ESPERA:
+            raise HTTPException(status_code=409, detail=MSG_ORDEN_EN_ESPERA)
         if (
             nuevo_estado_enum in _ESTADOS_QUE_EXIGEN_COBRO
             and orden.estado_cobro != ESTADO_COBRO_COBRADA
@@ -805,6 +830,136 @@ def actualizar_estado_orden(
     except Exception as e:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        session.close()
+
+
+# Además de quien la tomó, envían una orden en espera estos roles: el
+# vendedor que la tomó puede no estar cuando llega el cliente.
+ROLES_ENVIAR_EN_ESPERA_AJENA = ("resp_tienda", "gerente_punto", "gerente_general", "admin")
+
+
+def _activar_transacciones_en_espera(session, orden: Orden, ahora: datetime) -> int:
+    """Las transacciones de una orden en espera pasan a venta al enviarla a
+    cocina: toman el método de pago, cuentan desde ahora y registran sus
+    componentes (el inventario se descuenta al prepararla, no al tomarla).
+    Un componente que ya no cuadra con la receta no frena el envío: queda en
+    el log, como cualquier venta no depende del inventario."""
+    transacciones = session.execute(
+        select(TransaccionVenta).where(
+            TransaccionVenta.orden_id == orden.id,
+            TransaccionVenta.estado == TRANSACCION_EN_ESPERA,
+        )
+    ).scalars().all()
+    for t in transacciones:
+        t.metodo_pago = orden.metodo_pago.value
+        t.estado = "completada"
+        t.created_at = ahora
+        try:
+            items = [ItemTransaccion(**d) for d in (t.items_json or [])]
+            with session.begin_nested():
+                _registrar_componentes_transaccion(session, t.id, items)
+        except Exception:
+            logger.exception(
+                "Orden %s: no se registraron los componentes de la transacción %s al enviarla a cocina",
+                orden.numero_orden, t.id,
+            )
+    return len(transacciones)
+
+
+@router.post("/{orden_id}/enviar-cocina")
+def enviar_a_cocina(
+    orden_id: int,
+    body: EnviarCocinaRequest,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_OPERACION)),
+):
+    """El cliente de una orden en espera llegó y pagó (migración 023): se fija
+    el método de pago y la orden pasa a pendiente, ya visible en Cocina.
+
+    Validaciones: orden existe (404) -> tienda (403) -> está en espera (409)
+    -> la envía quien la tomó o ROLES_ENVIAR_EN_ESPERA_AJENA (403) -> admin y
+    gerente general no cobran en efectivo (422) -> el efectivo recibido
+    alcanza para el total (422).
+
+    Desde aquí sigue el flujo de siempre: en efectivo queda pendiente de
+    recibir y entra en "Efectivo en mano" de quien la cobra (si no es quien
+    la tomó, la orden pasa a su nombre); con tarjeta o transferencia queda
+    cobrada. Sus transacciones pasan a venta (_activar_transacciones_en_espera).
+    """
+    session = Session()
+    try:
+        orden = session.get(Orden, orden_id, with_for_update=True)
+        if not orden:
+            raise HTTPException(status_code=404, detail="Orden no encontrada")
+        exigir_acceso_a_punto(current_user, orden.punto_id)
+        if orden.estado != OrdenEstado.EN_ESPERA:
+            raise HTTPException(status_code=409, detail="La orden ya no está en espera")
+        if orden.tomada_por != current_user.user_id and current_user.rol not in ROLES_ENVIAR_EN_ESPERA_AJENA:
+            raise HTTPException(
+                status_code=403,
+                detail="Solo quien tomó la orden o el responsable de la tienda la envía a cocina",
+            )
+        efectivo = body.metodo_pago == MetodoPago.EFECTIVO
+        if efectivo and current_user.rol in ROLES_SIN_COBRO_EFECTIVO:
+            raise HTTPException(
+                status_code=422,
+                detail="Tu rol no cobra en efectivo: el efectivo lo cobra un vendedor de la tienda",
+            )
+        total = Decimal(str(orden.total))
+        recibido = body.dinero_recibido
+        if recibido is not None and recibido < total:
+            raise HTTPException(
+                status_code=422,
+                detail=f"El efectivo recibido (Q{recibido:,.2f}) no alcanza para el total (Q{total:,.2f})",
+            )
+
+        ahora = datetime.utcnow()
+        tomada_por_antes = orden.tomada_por
+        orden.metodo_pago = body.metodo_pago
+        orden.dinero_recibido = float(recibido) if recibido is not None else None
+        orden.vuelto = float(recibido - total) if recibido is not None else None
+        orden.estado = OrdenEstado.PENDIENTE
+        orden.estado_cobro = ESTADO_COBRO_PENDIENTE if efectivo else ESTADO_COBRO_COBRADA
+        orden.enviada_cocina_at = ahora
+        # En efectivo el dinero lo tiene quien cobra: la orden pasa a su
+        # nombre para que cuadre en su "Efectivo en mano".
+        if efectivo:
+            orden.tomada_por = current_user.user_id
+        transacciones = _activar_transacciones_en_espera(session, orden, ahora)
+        registrar_auditoria(
+            session,
+            accion="ENVIAR_ORDEN_EN_ESPERA",
+            entidad="orden",
+            entidad_id=orden.id,
+            usuario_id=current_user.user_id,
+            punto_id=orden.punto_id,
+            detalle={
+                "numero_orden": orden.numero_orden,
+                "metodo_pago": body.metodo_pago.value,
+                "total": float(total),
+                "recibido": orden.dinero_recibido,
+                "vuelto": orden.vuelto,
+                "tomada_por_antes": tomada_por_antes,
+                "tomada_por": orden.tomada_por,
+                "transacciones": transacciones,
+            },
+        )
+        session.commit()
+        session.refresh(orden)
+        items = session.execute(
+            select(OrdenItem).where(OrdenItem.orden_id == orden.id)
+        ).scalars().all()
+        tomador = session.get(Usuario, orden.tomada_por) if orden.tomada_por else None
+        punto = session.get(PuntoVenta, orden.punto_id)
+        return _orden_dict(
+            orden, items,
+            tomada_por_nombre=(tomador.nombre_completo or tomador.username) if tomador else None,
+            punto_nombre=punto.nombre if punto else None,
+            datos_factura=_datos_factura_por_orden(session, [orden.id]).get(orden.id),
+        )
+    except HTTPException:
+        session.rollback()
+        raise
     finally:
         session.close()
 
@@ -1230,7 +1385,8 @@ def reporte_cierre(
             select(Orden).where(
                 Orden.punto_id == punto_id,
                 Orden.created_at >= today_start,
-                Orden.estado != OrdenEstado.CANCELADO,
+                # Una orden en espera todavía no es venta.
+                Orden.estado.not_in((OrdenEstado.CANCELADO, OrdenEstado.EN_ESPERA)),
             )
         ).scalars().all()
 
@@ -1396,6 +1552,8 @@ def crear_transaccion(
         costo_total = req.costo_total
         margen_bruto = req.margen_bruto
         margen_pct = req.margen_pct
+        metodo_pago = req.metodo_pago
+        en_espera = False
         if req.orden_id is not None:
             orden = session.get(Orden, req.orden_id)
             if orden is None:
@@ -1414,6 +1572,17 @@ def crear_transaccion(
             costo_total = round(sum(i.costo_unitario * i.cantidad for i in req.items), 2)
             margen_bruto = round(precio_venta - costo_total, 2)
             margen_pct = round(margen_bruto / precio_venta * 100) if precio_venta > 0 else 0
+            # Orden en espera (023): la transacción no es venta ni tiene
+            # componentes hasta enviarla a cocina. Si la orden ya salió de la
+            # espera (el envío ganó la carrera), se registra como cualquiera,
+            # con el método de la orden.
+            en_espera = orden.estado == OrdenEstado.EN_ESPERA
+            if en_espera:
+                metodo_pago = None
+            elif metodo_pago is None:
+                metodo_pago = orden.metodo_pago
+            if metodo_pago is None and not en_espera:
+                raise HTTPException(status_code=422, detail="Elige el método de pago")
 
         t = TransaccionVenta(
             punto_id=punto_id,
@@ -1428,15 +1597,16 @@ def crear_transaccion(
             costo_total=costo_total,
             margen_bruto=margen_bruto,
             margen_pct=margen_pct,
-            metodo_pago=req.metodo_pago,
+            metodo_pago=metodo_pago.value if metodo_pago is not None else None,
             items_json=[item.model_dump() for item in req.items],
             requerimientos_especiales=req.requerimientos_especiales,
-            estado="completada",
+            estado=TRANSACCION_EN_ESPERA if en_espera else "completada",
         )
         session.add(t)
         session.flush()
 
-        _registrar_componentes_transaccion(session, t.id, req.items)
+        if not en_espera:
+            _registrar_componentes_transaccion(session, t.id, req.items)
 
         registrar_auditoria(
             session,
@@ -1446,7 +1616,8 @@ def crear_transaccion(
             usuario_id=current_user.user_id,
             punto_id=current_user.punto_id,
             detalle={
-                "metodo_pago": req.metodo_pago,
+                "metodo_pago": metodo_pago.value if metodo_pago is not None else None,
+                "en_espera": en_espera,
                 "total": precio_venta,
                 # Lo que mandó el cliente, si difiere del total del servidor.
                 "precio_venta_cliente": req.precio_venta if req.precio_venta != precio_venta else None,

@@ -56,9 +56,9 @@ const isOffline = ref(!navigator.onLine)
 const mostrandoCache = ref(false)
 
 // Solo las órdenes de hoy (periodo=hoy). Las canceladas no cuentan como
-// venta ni como orden.
-const ordenesValidas = computed(() => ordenes.value.filter(o => o.estado !== 'cancelado'))
-const canceladas = computed(() => ordenes.value.length - ordenesValidas.value.length)
+// venta ni como orden, ni las que esperan al cliente (migración 023).
+const ordenesValidas = computed(() => ordenes.value.filter(o => !['cancelado', 'en_espera'].includes(o.estado)))
+const canceladas = computed(() => ordenes.value.filter(o => o.estado === 'cancelado').length)
 const ordenesActivas = computed(() =>
   ordenesValidas.value.filter(o => ['pendiente', 'preparando'].includes(o.estado)).length
 )

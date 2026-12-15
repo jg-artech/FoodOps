@@ -1,0 +1,93 @@
+<template>
+  <!-- Órdenes en espera (migración 023): el cliente pasa a recogerla y paga
+       al llegar. Aquí se cobra y se envía a cocina. -->
+  <div>
+  <div v-if="visibles.length" class="bg-white border-2 border-violet-300 rounded-2xl p-4 mb-6 shadow-sm">
+    <div class="flex items-center justify-between mb-1">
+      <p class="font-bold text-gray-800">⏸ Órdenes en espera</p>
+      <span class="text-xs font-bold bg-violet-100 text-violet-700 rounded-full px-2 py-0.5">{{ visibles.length }}</span>
+    </div>
+    <p class="text-xs text-gray-500 mb-3">
+      No están en Cocina. Cuando el cliente llegue, cóbrala y envíala.
+    </p>
+    <ul class="divide-y divide-gray-100 border border-gray-100 rounded-xl">
+      <li v-for="o in visibles" :key="o.id" class="px-3 py-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-sm font-semibold text-gray-800 truncate">
+              {{ numeroCorto(o.numero_orden) }} · {{ o.cliente_nombre || 'Sin nombre' }}
+            </p>
+            <p class="text-xs text-gray-500">
+              {{ hora(o.created_at) }}<template v-if="o.cliente_telefono"> · 📞 {{ o.cliente_telefono }}</template>
+              <template v-if="o.tomada_por !== auth.user?.user_id && o.tomada_por_nombre"> · tomó {{ o.tomada_por_nombre }}</template>
+            </p>
+            <p class="text-xs text-gray-600 mt-1">{{ resumen(o) }}</p>
+          </div>
+          <span class="font-bold text-gray-800 tabular-nums shrink-0">{{ formatQ(o.total) }}</span>
+        </div>
+        <button @click="elegida = o"
+          class="mt-2 w-full bg-violet-600 hover:bg-violet-700 text-white font-bold py-2.5 rounded-xl text-sm transition">
+          💵 Llegó el cliente: cobrar y enviar a cocina
+        </button>
+      </li>
+    </ul>
+  </div>
+
+  <!-- Fuera de la tarjeta: al enviar la última, la tarjeta se oculta y la
+       ventana sigue abierta para imprimir el ticket. -->
+  <EnviarACocinaModal v-if="elegida" :orden="elegida" @cerrar="elegida = null" @enviada="alEnviar" />
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useAuthStore } from '@/store/index'
+import api from '@/services/api'
+import { formatQ } from '@/utils/moneda.js'
+import { numeroCorto } from '@/utils/entregasEfectivo.js'
+import { enEsperaVisibles } from '@/utils/ordenEnEspera.js'
+import EnviarACocinaModal from '@/components/EnviarACocinaModal.vue'
+
+const emit = defineEmits(['enviada'])
+const auth = useAuthStore()
+const ordenes = ref([])
+const elegida = ref(null)
+let timer = null
+
+const visibles = computed(() => enEsperaVisibles(ordenes.value, auth.user))
+
+function hora(creada) {
+  if (!creada) return ''
+  const d = new Date(String(creada).replace(' ', 'T') + 'Z')
+  return d.toLocaleTimeString('es-GT', { timeZone: 'America/Guatemala', hour: '2-digit', minute: '2-digit' })
+}
+
+function resumen(o) {
+  return (o.items || [])
+    .filter((i) => i.tipo !== 'entrega')
+    .map((i) => `${i.cantidad}× ${i.producto}`)
+    .join(', ')
+}
+
+async function cargar() {
+  try {
+    const { data } = await api.get('/api/ordenes/', { params: { estado_cobro: 'en_espera' } })
+    ordenes.value = data
+  } catch {}
+}
+
+// La orden ya no está en espera: sale de la lista aunque la ventana siga
+// abierta para imprimir el ticket.
+function alEnviar(data) {
+  ordenes.value = ordenes.value.filter((o) => o.id !== data.id)
+  emit('enviada', data)
+}
+
+defineExpose({ cargar })
+
+onMounted(() => {
+  cargar()
+  timer = setInterval(cargar, 15000)
+})
+onUnmounted(() => clearInterval(timer))
+</script>

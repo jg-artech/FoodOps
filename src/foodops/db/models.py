@@ -22,6 +22,10 @@ class UserRol(str, enum.Enum):
     BODEGUERO = "bodeguero"
 
 class OrdenEstado(str, enum.Enum):
+    # Orden que el cliente paga al llegar a recogerla (migración 023): no va a
+    # Cocina, no es venta ni descuenta inventario hasta que se cobra y se
+    # envía a cocina (POST /api/ordenes/{id}/enviar-cocina).
+    EN_ESPERA = "en_espera"
     PENDIENTE = "pendiente"
     PREPARANDO = "preparando"
     LISTO = "listo"
@@ -119,6 +123,14 @@ VUELTO_PREPARADO = "preparado"
 VUELTO_PREPARADO_MANUAL = "preparado_manual"
 VUELTO_ENTREGADO = "entregado"
 
+# ordenes.estado_cobro. en_espera (migración 023): la orden aún no tiene
+# método de pago; se fija al enviarla a cocina.
+ESTADO_COBRO_EN_ESPERA = "en_espera"
+ESTADO_COBRO_VALIDOS = ("pendiente_recibir", "cobrada", ESTADO_COBRO_EN_ESPERA)
+# transacciones_venta.estado de una orden en espera: no cuenta como venta ni
+# tiene componentes hasta que la orden se envía a cocina.
+TRANSACCION_EN_ESPERA = "en_espera"
+
 
 class Orden(Base):
     __tablename__ = "ordenes"
@@ -145,9 +157,10 @@ class Orden(Base):
     # String simple, no Enum nativo de Postgres, igual que CajaDiaria.estado/
     # TransaccionVenta.estado/PedidoReabastecimiento.estado en el resto del
     # proyecto - evita el ALTER TYPE ADD VALUE para agregar un estado futuro.
-    # Valores: "pendiente_recibir" | "cobrada". Las órdenes que no son en
-    # efectivo nacen directamente en "cobrada" (tarjeta/transferencia se
-    # confirman al momento, no hay entrega física de efectivo que esperar).
+    # Valores: "pendiente_recibir" | "cobrada" | "en_espera". Las órdenes que
+    # no son en efectivo nacen directamente en "cobrada" (tarjeta/transferencia
+    # se confirman al momento, no hay entrega física de efectivo que esperar);
+    # las que esperan al cliente (estado en_espera), en "en_espera".
     estado_cobro = Column(String(20), nullable=False, default="cobrada")
     # Confirmados por el responsable al recibir el efectivo - distintos de
     # dinero_recibido/vuelto (el estimado del vendedor), aunque coincidan.
@@ -176,6 +189,10 @@ class Orden(Base):
     vuelto_preparado_at = Column(DateTime, nullable=True)
     vuelto_entregado_at = Column(DateTime, nullable=True)
 
+    # Hora en que una orden en espera se cobró y se envió a cocina (migración
+    # 023). Cocina cuenta el tiempo desde aquí, no desde created_at.
+    enviada_cocina_at = Column(DateTime, nullable=True)
+
     punto = relationship("PuntoVenta", back_populates="ordenes")
     # lazy="selectin": el nombre llega en una segunda consulta (IN), sin una
     # consulta por fila. "joined" no sirve: rompe los SELECT ... FOR UPDATE.
@@ -187,6 +204,11 @@ class Orden(Base):
     # llevaban la tienda en el prefijo (ver migración 010).
     __table_args__ = (
         UniqueConstraint("punto_id", "numero_orden", name="uq_ordenes_punto_numero"),
+        # Ya existía en la base desde la 011; la 023 le agrega en_espera.
+        CheckConstraint(
+            "estado_cobro IN (" + ", ".join(f"'{e}'" for e in ESTADO_COBRO_VALIDOS) + ")",
+            name="ck_ordenes_estado_cobro_valido",
+        ),
         CheckConstraint(
             f"vuelto_estado IS NULL OR vuelto_estado IN ('{VUELTO_PREPARADO}', '{VUELTO_PREPARADO_MANUAL}', '{VUELTO_ENTREGADO}')",
             name="ck_ordenes_vuelto_estado",

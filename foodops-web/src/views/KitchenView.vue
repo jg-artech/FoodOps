@@ -120,7 +120,9 @@ async function fetchOrdenes() {
     const { data } = await api.get('/api/ordenes/')
     const activas = data.filter(o => ['pendiente', 'preparando'].includes(o.estado))
     // Ordenar: más antigua primero (FIFO)
-    activas.sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+    // Una orden que estuvo en espera (023) entra a la cola cuando se envía.
+    const llegada = (o) => new Date(o.enviada_cocina_at || o.created_at)
+    activas.sort((a, b) => llegada(a) - llegada(b))
     const currentIds = new Set(activas.map(o => o.id))
     if (prevIds.size > 0 && [...currentIds].some(id => !prevIds.has(id))) playBell()
     prevIds = currentIds

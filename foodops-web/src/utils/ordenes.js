@@ -56,6 +56,7 @@ export function mensajeErrorEstado(e) {
 // Etiquetas del estado de cocina de una orden. Única fuente para Órdenes y
 // Cocina (antes vivían solo en las pestañas de OrdersListView).
 export const ETIQUETAS_ESTADO = {
+  en_espera: 'En espera',
   pendiente: 'Pendiente',
   preparando: 'Preparando',
   listo: 'Listo',

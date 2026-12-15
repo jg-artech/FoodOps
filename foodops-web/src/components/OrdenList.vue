@@ -75,6 +75,7 @@ function importeOculto(orden) {
 
 function estadoClase(estado) {
   return {
+    en_espera: 'bg-violet-100 text-violet-700',
     pendiente: 'bg-yellow-100 text-yellow-700',
     preparando: 'bg-blue-100 text-blue-700',
     listo: 'bg-green-100 text-green-700',

@@ -33,7 +33,7 @@
     <!-- Lista -->
     <div v-if="loading" class="text-center py-12 text-gray-400">Cargando...</div>
     <div v-else-if="ordenesFiltradas.length === 0" class="text-center py-12 text-gray-400">
-      No hay órdenes {{ tabActivo !== 'todas' ? `en estado "${tabActivo}"` : '' }}.
+      No hay órdenes {{ tabActivo !== 'todas' ? `en estado "${ETIQUETAS_ESTADO[tabActivo] || tabActivo}"` : '' }}.
     </div>
     <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <OrderCard v-for="orden in ordenesFiltradas" :key="orden.id" :orden="orden">
@@ -68,8 +68,13 @@
             class="text-xs bg-gray-500 hover:bg-gray-600 text-white px-2 py-1 rounded font-medium disabled:opacity-40 disabled:cursor-not-allowed">
             {{ faltaResponsable(orden) ? TEXTO_ASIGNA_RESPONSABLE : ETIQUETAS_ESTADO.entregado }}
           </button>
+          <!-- En espera (023): quien la tomó o el responsable la cobra y la envía -->
+          <button v-if="puedeEnviarACocina(auth.user, orden)" @click="ordenAEnviar = orden"
+            class="text-xs bg-violet-600 hover:bg-violet-700 text-white px-2 py-1 rounded font-medium">
+            💵 Cobrar y enviar
+          </button>
           <!-- Cancelar: motivo y contraseña personal, también en órdenes cobradas -->
-          <button v-if="['pendiente','preparando'].includes(orden.estado) && puedeCancelar"
+          <button v-if="['en_espera','pendiente','preparando'].includes(orden.estado) && puedeCancelar"
             @click="ordenACancelar = orden" title="Cancelar orden" aria-label="Cancelar orden"
             class="text-xs bg-red-100 hover:bg-red-200 text-red-600 px-2 py-1 rounded font-medium">
             ✕
@@ -80,6 +85,8 @@
 
     <CancelarOrdenModal v-if="ordenACancelar" :orden="ordenACancelar" origen="pos"
       @cerrar="ordenACancelar = null" @cancelada="alCancelar" />
+    <EnviarACocinaModal v-if="ordenAEnviar" :orden="ordenAEnviar"
+      @cerrar="ordenAEnviar = null" @enviada="alEnviar" />
   </div>
 </template>
 
@@ -94,6 +101,8 @@ import { estadoVuelto, montoVuelto, puedeEntregarVuelto } from '@/utils/entregas
 import { formatQ } from '@/utils/moneda.js'
 import { ETIQUETAS_ESTADO, TEXTO_ASIGNA_RESPONSABLE, mensajeErrorEstado } from '@/utils/ordenes.js'
 import CancelarOrdenModal from '@/components/CancelarOrdenModal.vue'
+import EnviarACocinaModal from '@/components/EnviarACocinaModal.vue'
+import { puedeEnviarACocina } from '@/utils/ordenEnEspera.js'
 
 const auth = useAuthStore()
 const ordenes = ref([])
@@ -120,7 +129,7 @@ function cambiarPeriodo(valor) {
 
 const tabs = [
   { value: 'todas', label: 'Todas' },
-  ...['pendiente', 'preparando', 'listo', 'entregado'].map((value) => ({ value, label: ETIQUETAS_ESTADO[value] })),
+  ...['en_espera', 'pendiente', 'preparando', 'listo', 'entregado'].map((value) => ({ value, label: ETIQUETAS_ESTADO[value] })),
 ]
 
 const ordenesFiltradas = computed(() => {
@@ -146,6 +155,12 @@ const puedeCancelar = computed(() => tieneRol(auth.user, ROLES_CANCELAR_COCINA))
 const puedeMarcarListo = computed(() => tieneRol(auth.user, ROLES_MARCAR_LISTO))
 const puedeMarcarEntregado = computed(() => tieneRol(auth.user, ROLES_MARCAR_ENTREGADO))
 const ordenACancelar = ref(null)
+// Orden en espera que se cobra y se envía a cocina (023).
+const ordenAEnviar = ref(null)
+function alEnviar(data) {
+  const orden = ordenes.value.find((o) => o.id === data.id)
+  if (orden) Object.assign(orden, data)
+}
 function alCancelar(orden, data) {
   orden.estado = 'cancelado'
   ordenACancelar.value = null

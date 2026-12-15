@@ -424,6 +424,13 @@ una orden a domicilio imprime `Tipo: DOMICILIO` en negrita y doble alto,
 como el nombre del cliente; "Para llevar" no cambia. Ese resaltado
 requiere copiar `escpos.py` al agente de la tienda.
 
+**Orden en espera (migración 023, 2026-12-15).** Una orden que el cliente
+paga al llegar a recogerla no imprime nada mientras espera: POST
+/api/impresion/ticket responde 409 y Órdenes no ofrece reimprimirla. Al
+enviarla a cocina se imprime como cualquier orden nueva (botón "Imprimir
+ticket" de la ventana de cobro, igual que en Nueva orden); en efectivo, el
+papel con el cobro confirmado sale después, al confirmar la entrega por lote.
+
 **Domicilio en efectivo (2026-12-15).** El piloto cobra al dejar la orden y
 trae el dinero después, así que una orden a domicilio en efectivo pasa a LISTO
 y a ENTREGADO sin cobro confirmado (`cobra_al_entregar()` en

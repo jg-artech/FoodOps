@@ -1,0 +1,54 @@
+// Orden en espera (migración 023): el cliente paga al llegar a recogerla.
+// Sin dependencias: node --test.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  cuerpoEnvio, enEsperaVisibles, errorEnvio, metodosPara, puedeEnviarACocina, vueltoEnvio,
+} from '../src/utils/ordenEnEspera.js'
+
+const vendedor = { user_id: 10, rol: 'tomador_orden' }
+const otroVendedor = { user_id: 11, rol: 'tomador_orden' }
+const responsable = { user_id: 20, rol: 'resp_tienda' }
+const cocinero = { user_id: 30, rol: 'cocinero' }
+const admin = { user_id: 1, rol: 'admin' }
+
+const propia = { id: 1, estado: 'en_espera', tomada_por: 10, created_at: '2026-12-15 18:10:00' }
+const ajena = { id: 2, estado: 'en_espera', tomada_por: 11, created_at: '2026-12-15 17:50:00' }
+const enviada = { id: 3, estado: 'pendiente', tomada_por: 10, created_at: '2026-12-15 17:00:00' }
+
+test('la envía quien la tomó o un responsable; nadie envía una que ya salió', () => {
+  assert.equal(puedeEnviarACocina(vendedor, propia), true)
+  assert.equal(puedeEnviarACocina(otroVendedor, propia), false)
+  assert.equal(puedeEnviarACocina(cocinero, propia), false)
+  assert.equal(puedeEnviarACocina(responsable, propia), true)
+  assert.equal(puedeEnviarACocina(responsable, enviada), false)
+  assert.equal(puedeEnviarACocina(null, propia), false)
+})
+
+test('el vendedor ve solo las suyas; el responsable, todas, las más viejas primero', () => {
+  const todas = [propia, ajena, enviada]
+  assert.deepEqual(enEsperaVisibles(todas, vendedor).map((o) => o.id), [1])
+  assert.deepEqual(enEsperaVisibles(todas, responsable).map((o) => o.id), [2, 1])
+  assert.deepEqual(enEsperaVisibles(null, responsable), [])
+})
+
+test('admin y gerente general no ven efectivo entre los métodos', () => {
+  assert.deepEqual(metodosPara(admin).map((m) => m.value), ['tarjeta', 'transferencia'])
+  assert.deepEqual(metodosPara(vendedor).map((m) => m.value), ['efectivo', 'tarjeta', 'transferencia'])
+})
+
+test('validación y cuerpo del envío', () => {
+  assert.equal(errorEnvio({ metodo: '', total: 150 }), 'Elige cómo paga el cliente')
+  assert.equal(errorEnvio({ metodo: 'efectivo', recibido: '', total: 150 }), '')
+  assert.equal(errorEnvio({ metodo: 'efectivo', recibido: 100, total: 150 }),
+    'El efectivo recibido no alcanza para el total')
+  assert.equal(errorEnvio({ metodo: 'efectivo', recibido: 200, total: 150 }), '')
+  assert.equal(errorEnvio({ metodo: 'tarjeta', recibido: 10, total: 150 }), '')
+  assert.equal(vueltoEnvio(150, 200), 50)
+  assert.equal(vueltoEnvio(150, ''), 0)
+  assert.deepEqual(cuerpoEnvio('efectivo', 200), { metodo_pago: 'efectivo', dinero_recibido: '200.00' })
+  assert.deepEqual(cuerpoEnvio('efectivo', ''), { metodo_pago: 'efectivo' })
+  // Con tarjeta no se manda el "paga con" aunque quedara escrito (422).
+  assert.deepEqual(cuerpoEnvio('tarjeta', 200), { metodo_pago: 'tarjeta' })
+})

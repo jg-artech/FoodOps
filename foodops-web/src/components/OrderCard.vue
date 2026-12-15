@@ -8,7 +8,11 @@
       </div>
       <div class="flex flex-col items-end gap-1">
         <span class="text-xs font-bold px-2 py-1 rounded-full" :class="estadoClase">
-          {{ orden.estado.toUpperCase() }}
+          {{ etiquetaEstado(orden.estado).toUpperCase() }}
+        </span>
+        <span v-if="orden.estado === 'en_espera'"
+          class="text-xs font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-700">
+          📞 paga al llegar
         </span>
         <!-- Una cancelada conserva pendiente_recibir, pero ya no hay cobro que esperar. -->
         <span v-if="orden.estado_cobro === 'pendiente_recibir' && orden.estado !== 'cancelado'"
@@ -23,6 +27,7 @@
       {{ orden.es_domicilio ? '🏠' : '🥡' }}
       <span class="font-medium">{{ orden.cliente_nombre || 'Para llevar' }}</span>
       <span v-if="orden.cliente_direccion" class="text-gray-400"> · {{ orden.cliente_direccion }}</span>
+      <span v-else-if="orden.estado === 'en_espera' && orden.cliente_telefono" class="text-gray-400"> · 📞 {{ orden.cliente_telefono }}</span>
     </p>
 
     <!-- Items con contenido de combos -->
@@ -54,7 +59,7 @@
       <span class="font-bold text-orange-500">{{ totalOculto ? '—' : formatQ(orden.total) }}</span>
       <div class="flex gap-2">
         <button
-          v-if="puedeReimprimir(auth.user, orden)"
+          v-if="puedeReimprimir(auth.user, orden) && orden.estado !== 'en_espera'"
           @click="impresion.imprimir(orden)"
           :disabled="impresion.enviando"
           title="Reimprimir ticket"
@@ -81,6 +86,7 @@ import HistorialImpresion from '@/components/HistorialImpresion.vue'
 import { useImpresionTicket } from '@/utils/impresionTicket.js'
 import { useAuthStore } from '@/store/index'
 import { puedeReimprimir } from '@/permisos.js'
+import { etiquetaEstado } from '@/utils/ordenes.js'
 
 const props = defineProps({
   orden: { type: Object, required: true },
@@ -114,6 +120,7 @@ const horaFormato = computed(() => {
 })
 
 const estadoClase = computed(() => ({
+  en_espera:  'bg-violet-100 text-violet-700',
   pendiente:  'bg-yellow-100 text-yellow-700',
   preparando: 'bg-blue-100 text-blue-700',
   listo:      'bg-green-100 text-green-700',
@@ -122,6 +129,7 @@ const estadoClase = computed(() => ({
 }[props.orden.estado] || 'bg-gray-100 text-gray-600'))
 
 const borderClase = computed(() => ({
+  en_espera:  'border-violet-300',
   pendiente:  'border-yellow-300',
   preparando: 'border-blue-300',
   listo:      'border-green-300',

@@ -28,7 +28,30 @@
           <div class="text-4xl mb-2">🏠</div>
           <div class="font-bold text-lg">Domicilio</div>
         </button>
+        <!-- Pasa a recoger y paga al llegar (migración 023): la orden queda en
+             espera y no va a Cocina hasta que se cobra. -->
+        <button @click="form.tipo = 'recoger'"
+          class="col-span-2 p-4 rounded-2xl border-2 text-center transition-all"
+          :class="form.tipo === 'recoger' ? 'border-violet-500 bg-violet-50 text-violet-700' : 'border-gray-200 text-gray-600 hover:border-violet-300'">
+          <div class="font-bold text-lg">📞 Pasa a recoger y paga al llegar</div>
+          <div class="text-xs opacity-80">Queda en espera: no va a Cocina hasta que el cliente pague</div>
+        </button>
       </div>
+
+      <transition name="slide">
+        <div v-if="form.tipo === 'recoger'" class="space-y-3 mb-6">
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-1">Nombre cliente *</label>
+            <input v-model="form.cliente_nombre" type="text" placeholder="Juan Pérez" autocomplete="off"
+              class="w-full border border-gray-300 rounded-xl px-3 py-3 focus:outline-none focus:ring-2 focus:ring-violet-400" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-1">Teléfono *</label>
+            <input v-model="form.cliente_telefono" type="tel" placeholder="5000-0000" autocomplete="off"
+              class="w-full border border-gray-300 rounded-xl px-3 py-3 focus:outline-none focus:ring-2 focus:ring-violet-400" />
+          </div>
+        </div>
+      </transition>
 
       <transition name="slide">
         <div v-if="form.tipo === 'domicilio'" class="space-y-3 mb-6">
@@ -117,11 +140,12 @@
 
       <div class="bg-white border border-gray-200 rounded-2xl p-5 mb-4 shadow-sm">
         <p class="font-semibold text-gray-700 mb-1">
-          {{ form.tipo === 'domicilio' ? `🏠 Domicilio — ${form.cliente_nombre}` : '🥡 Para llevar' }}
+          {{ form.tipo === 'domicilio' ? `🏠 Domicilio — ${form.cliente_nombre}`
+            : enEspera ? `📞 Pasa a recoger — ${form.cliente_nombre}` : '🥡 Para llevar' }}
         </p>
-        <div v-if="form.tipo === 'domicilio'" class="text-sm text-gray-400 mb-3 space-y-0.5">
+        <div v-if="form.tipo === 'domicilio' || enEspera" class="text-sm text-gray-400 mb-3 space-y-0.5">
           <p>📞 {{ form.cliente_telefono }}</p>
-          <p>📍 {{ form.cliente_direccion }}</p>
+          <p v-if="form.tipo === 'domicilio'">📍 {{ form.cliente_direccion }}</p>
         </div>
         <hr class="mb-3">
 
@@ -184,11 +208,17 @@
         <button @click="step = 2" class="flex-1 border border-gray-300 text-gray-600 font-semibold py-3 rounded-xl hover:bg-gray-50">
           ← Agregar productos
         </button>
-        <button @click="step = 4" :disabled="!!avisoCargo"
+        <!-- En espera no se cobra ahora: se guarda y se cobra al llegar el cliente -->
+        <button v-if="enEspera" @click="confirmarOrden" :disabled="loading || !!errorNombre"
+          class="flex-1 bg-violet-600 hover:bg-violet-700 text-white font-bold py-3 rounded-xl transition disabled:opacity-40">
+          {{ loading ? 'Guardando...' : `⏸ Guardar en espera — ${formatQ(totalPrecio)}` }}
+        </button>
+        <button v-else @click="step = 4" :disabled="!!avisoCargo"
           class="flex-1 bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 rounded-xl transition disabled:opacity-40">
           Pagar →
         </button>
       </div>
+      <p v-if="enEspera && errorMsg" class="text-red-500 text-sm mt-3">{{ errorMsg }}</p>
     </div>
 
     <!-- ───── PASO 4: Método de pago ───── -->
@@ -267,7 +297,27 @@
     </div>
 
     <!-- ───── ÉXITO ───── -->
-    <div v-if="step === 5" class="text-center py-8">
+    <div v-if="step === 5 && ordenCreada?.estado === 'en_espera'" class="text-center py-8">
+      <div class="text-6xl mb-4">⏸</div>
+      <h2 class="text-2xl font-bold text-gray-800 mb-1">Orden en espera</h2>
+      <p class="text-3xl font-bold text-violet-600 mb-1">{{ ordenCreada.numero_orden }}</p>
+      <p class="text-xl font-semibold text-gray-700 mb-1">👤 {{ ordenCreada.cliente_nombre }}</p>
+      <p class="text-gray-500 mb-4">Total: <strong>{{ formatQ(ordenCreada.total) }}</strong></p>
+      <p class="text-sm text-violet-800 bg-violet-50 border border-violet-200 rounded-xl px-4 py-3 mb-6 text-left">
+        No va a Cocina todavía. Cuando el cliente llegue, búscala en <strong>"Órdenes en espera"</strong>
+        en la pantalla del POS, cóbrala y envíala a cocina.
+      </p>
+      <div class="flex flex-col gap-3">
+        <button @click="resetOrden" class="bg-orange-500 hover:bg-orange-600 text-white font-bold py-4 rounded-xl text-lg">
+          🍗 Nueva Orden
+        </button>
+        <RouterLink to="/pos" class="border border-gray-300 text-gray-600 font-semibold py-3 rounded-xl block hover:bg-gray-50">
+          Volver al POS
+        </RouterLink>
+      </div>
+    </div>
+
+    <div v-else-if="step === 5" class="text-center py-8">
       <div class="text-6xl mb-4">✅</div>
       <h2 class="text-2xl font-bold text-gray-800 mb-1">¡Orden creada!</h2>
       <p class="text-3xl font-bold text-orange-500 mb-1">{{ ordenCreada?.numero_orden }}</p>
@@ -361,7 +411,8 @@ import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 import { useImpresionTicket } from '@/utils/impresionTicket.js'
 import DatosFacturaCampos from '@/components/DatosFacturaCampos.vue'
 import CargoEntregaCampo from '@/components/CargoEntregaCampo.vue'
-import { ROLES_CONFIRMAR_COBRO, ROLES_SIN_COBRO_EFECTIVO, tieneRol } from '@/permisos.js'
+import { ROLES_CONFIRMAR_COBRO, tieneRol } from '@/permisos.js'
+import { metodosPara } from '@/utils/ordenEnEspera.js'
 import {
   TIPO_ENTREGA,
   autorizacionVigente,
@@ -470,6 +521,8 @@ const vuelto = computed(() => {
 })
 
 const esDomicilio = computed(() => form.tipo === 'domicilio')
+// Pasa a recoger y paga al llegar: la orden se guarda en espera, sin pago.
+const enEspera = computed(() => form.tipo === 'recoger')
 const montoEntrega = computed(() => (esDomicilio.value ? montoCargo(cargoEntrega.monto) : 0))
 // Motivo por el que el cargo impide seguir: monto inválido o falta la
 // autorización del responsable.
@@ -561,21 +614,13 @@ function agruparElegibles(componentes) {
   return [...Object.values(porGrupo), ...gruposHeuristicos]
 }
 
-const TODOS_LOS_METODOS = [
-  { value: 'efectivo',       label: 'Efectivo',       emoji: '💵' },
-  { value: 'tarjeta',        label: 'Tarjeta',         emoji: '💳' },
-  { value: 'transferencia',  label: 'Transferencia',   emoji: '📱' },
-]
 // Admin y gerente general no cobran en efectivo (el backend responde 422).
-const metodos = computed(() =>
-  tieneRol(auth.user, ROLES_SIN_COBRO_EFECTIVO)
-    ? TODOS_LOS_METODOS.filter((m) => m.value !== 'efectivo')
-    : TODOS_LOS_METODOS
-)
+const metodos = computed(() => metodosPara(auth.user))
 
 const canStep1 = computed(() => {
   if (!form.tipo) return false
   if (form.tipo === 'domicilio') return !errorNombre.value && form.cliente_telefono && form.cliente_direccion
+  if (form.tipo === 'recoger') return !errorNombre.value && !!form.cliente_telefono
   return true
 })
 
@@ -756,15 +801,18 @@ async function confirmarOrden() {
   errorMsg.value = ''
   loading.value = true
   try {
-    const dineroRecibido = form.metodo_pago === 'efectivo' && form.dinero_recibido
+    const dineroRecibido = !enEspera.value && form.metodo_pago === 'efectivo' && form.dinero_recibido
       ? Number(form.dinero_recibido) : null
     const vueltoCalc = dineroRecibido !== null ? dineroRecibido - totalPrecio.value : null
+    const conTelefono = form.tipo === 'domicilio' || enEspera.value
 
     const payload = {
       cliente_nombre:    limpiarNombre(form.cliente_nombre),
-      cliente_telefono:  form.tipo === 'domicilio' ? form.cliente_telefono : null,
+      cliente_telefono:  conTelefono ? form.cliente_telefono : null,
       cliente_direccion: form.tipo === 'domicilio' ? form.cliente_direccion : null,
-      metodo_pago:       form.metodo_pago,
+      // En espera el método se elige al cobrar, cuando el cliente llega.
+      metodo_pago:       enEspera.value ? null : form.metodo_pago,
+      en_espera:         enEspera.value,
       es_domicilio:      form.tipo === 'domicilio',
       notas_especiales:  form.notas_especiales || null,
       dinero_recibido:   dineroRecibido,
@@ -844,14 +892,15 @@ async function confirmarOrden() {
       orden_id:                  data.id,
       tipo_venta:                'individual',
       cliente_nombre:            limpiarNombre(form.cliente_nombre),
-      cliente_telefono:          form.tipo === 'domicilio' ? form.cliente_telefono : null,
+      cliente_telefono:          conTelefono ? form.cliente_telefono : null,
       cliente_direccion:         form.tipo === 'domicilio' ? form.cliente_direccion : null,
       tipo_cliente:              form.tipo === 'domicilio' ? 'domicilio' : 'para_llevar',
       precio_venta:              totalPrecio.value,
       costo_total:               costoTotal,
       margen_bruto:              margenBruto,
       margen_pct:                margenPct,
-      metodo_pago:               form.metodo_pago,
+      // En espera va sin método: no es venta hasta que se envía a cocina.
+      metodo_pago:               enEspera.value ? null : form.metodo_pago,
       items:                     itemsTransaccion,
       requerimientos_especiales: form.notas_especiales || null,
     }).catch(() => {})

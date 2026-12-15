@@ -150,9 +150,13 @@ class OrdenCreate(BaseModel):
     cliente_nombre: Optional[str] = Field(default=None, validate_default=True)
     cliente_telefono: Optional[TelefonoStr] = None
     cliente_direccion: Optional[DireccionStr] = None
-    metodo_pago: MetodoPago
+    # Sin método solo en una orden en espera: se elige al enviarla a cocina.
+    metodo_pago: Optional[MetodoPago] = None
     items: List[OrdenItemCreate]
     es_domicilio: bool = False
+    # El cliente pasa a recogerla y paga al llegar (migración 023): no va a
+    # Cocina hasta que se cobra (POST /api/ordenes/{id}/enviar-cocina).
+    en_espera: bool = False
     notas_especiales: Optional[RequerimientosStr] = None
     dinero_recibido: Optional[Precio] = None
     vuelto: Optional[Precio] = None
@@ -169,6 +173,24 @@ class OrdenCreate(BaseModel):
         if cargos and not self.es_domicilio:
             raise PydanticCustomError(
                 "cargo_entrega_sin_domicilio", "El cargo de entrega solo aplica a órdenes a domicilio"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _pago_o_en_espera(self):
+        if not self.en_espera:
+            if self.metodo_pago is None:
+                raise PydanticCustomError("metodo_pago_requerido", "Elige el método de pago")
+            return self
+        if self.es_domicilio:
+            raise PydanticCustomError(
+                "en_espera_domicilio",
+                "Una orden a domicilio no queda en espera: la espera es para el cliente que pasa a recoger",
+            )
+        if self.metodo_pago is not None or self.dinero_recibido is not None or self.vuelto is not None:
+            raise PydanticCustomError(
+                "en_espera_con_pago",
+                "Una orden en espera no lleva método de pago: se cobra al enviarla a cocina",
             )
         return self
 
@@ -249,7 +271,9 @@ class CrearTransaccionRequest(BaseModel):
     costo_total: Annotated[float, Field(ge=0)] = 0
     margen_bruto: float = 0
     margen_pct: float = 0
-    metodo_pago: MetodoPago
+    # Sin método solo con orden_id: la orden en espera lo recibe al enviarse
+    # a cocina, y la de otro estado lo toma de la orden.
+    metodo_pago: Optional[MetodoPago] = None
     items: List[ItemTransaccion]
     requerimientos_especiales: Optional[RequerimientosStr] = None
 
@@ -258,8 +282,25 @@ class CrearTransaccionRequest(BaseModel):
         # Efectivo sin orden no se valida aquí: el endpoint lo rechaza con el
         # 400 de siempre ("no existe efectivo sin orden", CLAUDE.md), y ese
         # mensaje no debe quedar tapado por el del nombre.
+        if self.orden_id is None and self.metodo_pago is None:
+            raise PydanticCustomError("metodo_pago_requerido", "Elige el método de pago")
         if self.orden_id is None and self.metodo_pago != MetodoPago.EFECTIVO:
             self.cliente_nombre = normalizar_cliente_nombre(self.cliente_nombre)
+        return self
+
+
+class EnviarCocinaRequest(BaseModel):
+    """Cobro de una orden en espera al llegar el cliente (migración 023)."""
+    metodo_pago: MetodoPago
+    # "Paga con", solo en efectivo; el vuelto lo calcula el servidor.
+    dinero_recibido: Optional[Precio] = None
+
+    @model_validator(mode="after")
+    def _recibido_solo_en_efectivo(self):
+        if self.dinero_recibido is not None and self.metodo_pago != MetodoPago.EFECTIVO:
+            raise PydanticCustomError(
+                "recibido_sin_efectivo", "El monto recibido solo aplica al pago en efectivo"
+            )
         return self
 
 

@@ -27,7 +27,9 @@
 
     <!-- Efectivo que el vendedor tiene por entregar al cajero -->
     <!-- Admin y gerente general no cobran en efectivo (422) -->
-    <EfectivoEnMano v-if="auth.user?.punto_id && !tieneRol(auth.user, ROLES_SIN_COBRO_EFECTIVO)" />
+    <EfectivoEnMano v-if="auth.user?.punto_id && !tieneRol(auth.user, ROLES_SIN_COBRO_EFECTIVO)" ref="efectivoEnMano" />
+    <!-- Órdenes que esperan al cliente (pasa a recoger y paga al llegar) -->
+    <OrdenesEnEspera @enviada="alEnviarACocina" />
 
     <!-- Botones principales -->
     <div class="space-y-4">
@@ -70,6 +72,7 @@ import { useAuthStore } from '@/store/index'
 import api from '@/services/api'
 import { ROLES_SIN_COBRO_EFECTIVO, ROLES_SOLO_POS, tieneRol } from '@/permisos.js'
 import EfectivoEnMano from '@/components/EfectivoEnMano.vue'
+import OrdenesEnEspera from '@/components/OrdenesEnEspera.vue'
 
 const auth = useAuthStore()
 const soloPos = computed(() => tieneRol(auth.user, ROLES_SOLO_POS))
@@ -78,8 +81,9 @@ const horaActual = ref('')
 let clockTimer = null
 let pollTimer = null
 
-// Órdenes de hoy sin canceladas (como el Dashboard, 46a4b03).
-const ordenesValidas = computed(() => ordenes.value.filter(o => o.estado !== 'cancelado'))
+// Órdenes de hoy sin canceladas (como el Dashboard, 46a4b03) ni en espera:
+// una orden en espera todavía no es venta (migración 023).
+const ordenesValidas = computed(() => ordenes.value.filter(o => !['cancelado', 'en_espera'].includes(o.estado)))
 
 const stats = computed(() => ({
   pendiente: ordenes.value.filter(o => o.estado === 'pendiente').length,
@@ -92,6 +96,13 @@ const totalVentas = computed(() => ordenesValidas.value.reduce((acc, o) => acc +
 
 function actualizarHora() {
   horaActual.value = new Date().toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' })
+}
+
+// Una orden en espera se cobró: en efectivo entra a "Efectivo en mano".
+const efectivoEnMano = ref(null)
+function alEnviarACocina() {
+  fetchOrdenes()
+  efectivoEnMano.value?.cargar?.()
 }
 
 async function fetchOrdenes() {

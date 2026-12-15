@@ -43,6 +43,7 @@ from foodops.db.models import (
     TRABAJO_TIPO_TICKET_VUELTO,
     VUELTO_PREPARADO,
     Orden,
+    OrdenEstado,
     PuntoVenta,
     TokenAgente,
     TrabajoImpresion,
@@ -342,6 +343,13 @@ def crear_trabajo_ticket(
         if orden is None:
             raise HTTPException(status_code=404, detail="Orden no encontrada")
         exigir_acceso_a_punto(current_user, orden.punto_id)
+        # En espera (023) no tiene método de pago y no va a cocina: su ticket
+        # sale cuando el cliente llega y se envía a cocina.
+        if orden.estado == OrdenEstado.EN_ESPERA:
+            raise HTTPException(
+                status_code=409,
+                detail="La orden está en espera: su ticket sale al enviarla a cocina",
+            )
 
         punto = _get_punto_activo(session, orden.punto_id)
         if not punto.impresora_activa:

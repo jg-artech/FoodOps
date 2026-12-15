@@ -769,6 +769,30 @@ def _bloqueos_cierre(session, caja: CajaDiaria, punto_id: int) -> list[dict]:
             bloqueos.append({"codigo": codigo, "cantidad": int(cantidad),
                              "status_code": status_code, "mensaje": mensaje})
 
+    # Órdenes en espera (migración 023): el cliente no llegó a pagarlas. Se
+    # envían a cocina si llegó, o el responsable las cancela. Van primero:
+    # al enviarse en efectivo pasan a pendiente de recibir.
+    en_espera = session.execute(
+        select(Orden).where(
+            Orden.punto_id == punto_id,
+            Orden.estado == OrdenEstado.EN_ESPERA,
+        ).order_by(Orden.id)
+    ).scalars().all()
+    n = len(en_espera)
+    agregar("ORDENES_EN_ESPERA", n, 409,
+            f"No se puede cerrar la caja: hay {n} orden(es) en espera de que el cliente llegue a pagar")
+    if n:
+        bloqueos[-1]["ordenes"] = [
+            {
+                "id": o.id,
+                "numero_orden": o.numero_orden,
+                "cliente_nombre": o.cliente_nombre,
+                "estado": o.estado.value,
+                "total": float(o.total),
+            }
+            for o in en_espera
+        ]
+
     # Entregas de efectivo sin confirmar ni rechazar (migraciones 018 y 019):
     # el cajero las resuelve antes de cerrar. Va primero: sus órdenes siguen
     # PENDIENTE_RECIBIR hasta confirmarla.
@@ -1829,7 +1853,9 @@ def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
             Orden.punto_id == caja.punto_id,
             Orden.created_at >= desde,
             Orden.created_at <= hasta,
-            Orden.estado != OrdenEstado.CANCELADO,
+            # Una orden en espera aún no es venta (el cierre no pasa con
+            # alguna, pero el reporte no depende de eso).
+            Orden.estado.not_in((OrdenEstado.CANCELADO, OrdenEstado.EN_ESPERA)),
         ).order_by(Orden.created_at, Orden.id)
     ).scalars().all()
     por_metodo: dict = {}

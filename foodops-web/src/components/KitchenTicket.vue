@@ -316,14 +316,18 @@ function parseUtc(str) {
   return new Date(str.replace(' ', 'T') + 'Z')
 }
 
+// Una orden que estuvo en espera (023) llega a Cocina al enviarse: el tiempo
+// corre desde ahí, no desde que se tomó.
+const desdeCocina = computed(() => props.orden.enviada_cocina_at || props.orden.created_at)
+
 const minutos = computed(() => {
-  const d = parseUtc(props.orden.created_at)
+  const d = parseUtc(desdeCocina.value)
   if (!d) return 0
   return Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000))
 })
 
 const horaFormato = computed(() => {
-  const d = parseUtc(props.orden.created_at)
+  const d = parseUtc(desdeCocina.value)
   if (!d) return ''
   return d.toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' })
 })
