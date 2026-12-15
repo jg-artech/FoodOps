@@ -27,7 +27,7 @@
       {{ orden.es_domicilio ? '🏠' : '🥡' }}
       <span class="font-medium">{{ orden.cliente_nombre || 'Para llevar' }}</span>
       <span v-if="orden.cliente_direccion" class="text-gray-400"> · {{ orden.cliente_direccion }}</span>
-      <span v-else-if="orden.estado === 'en_espera' && orden.cliente_telefono" class="text-gray-400"> · 📞 {{ orden.cliente_telefono }}</span>
+      <span v-if="tieneDatosEntrega(orden) && orden.cliente_telefono" class="text-gray-400"> · 📞 {{ orden.cliente_telefono }}</span>
     </p>
 
     <!-- Items con contenido de combos -->
@@ -87,6 +87,7 @@ import { useImpresionTicket } from '@/utils/impresionTicket.js'
 import { useAuthStore } from '@/store/index'
 import { puedeReimprimir } from '@/permisos.js'
 import { etiquetaEstado } from '@/utils/ordenes.js'
+import { tieneDatosEntrega } from '@/utils/datosEntrega.js'
 
 const props = defineProps({
   orden: { type: Object, required: true },

@@ -289,6 +289,21 @@ class CrearTransaccionRequest(BaseModel):
         return self
 
 
+class DatosEntregaRequest(BaseModel):
+    """Corrección del teléfono y la dirección de una orden a domicilio o de
+    un cliente que pasa a recoger (PUT /api/ordenes/{id}/datos-entrega)."""
+    cliente_telefono: Optional[TelefonoStr] = None
+    cliente_direccion: Optional[DireccionStr] = None
+
+    @model_validator(mode="after")
+    def _limpiar(self):
+        self.cliente_telefono = (self.cliente_telefono or "").strip() or None
+        self.cliente_direccion = (self.cliente_direccion or "").strip() or None
+        if self.cliente_telefono is None:
+            raise PydanticCustomError("telefono_requerido", "El teléfono es obligatorio")
+        return self
+
+
 class EnviarCocinaRequest(BaseModel):
     """Cobro de una orden en espera al llegar el cliente (migración 023)."""
     metodo_pago: MetodoPago

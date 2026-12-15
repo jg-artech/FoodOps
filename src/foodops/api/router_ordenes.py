@@ -66,6 +66,7 @@ from foodops.api.router_auth import verificar_password_con_bloqueo
 from foodops.domain.schemas import (
     CancelarCocinaRequest,
     CrearTransaccionRequest,
+    DatosEntregaRequest,
     DatosFacturaRequest,
     EnviarCocinaRequest,
     ItemTransaccion,
@@ -946,6 +947,103 @@ def enviar_a_cocina(
         )
         session.commit()
         session.refresh(orden)
+        items = session.execute(
+            select(OrdenItem).where(OrdenItem.orden_id == orden.id)
+        ).scalars().all()
+        tomador = session.get(Usuario, orden.tomada_por) if orden.tomada_por else None
+        punto = session.get(PuntoVenta, orden.punto_id)
+        return _orden_dict(
+            orden, items,
+            tomada_por_nombre=(tomador.nombre_completo or tomador.username) if tomador else None,
+            punto_nombre=punto.nombre if punto else None,
+            datos_factura=_datos_factura_por_orden(session, [orden.id]).get(orden.id),
+        )
+    except HTTPException:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+# Corrigen el teléfono y la dirección de cualquier orden de la tienda; el
+# vendedor, solo los de las órdenes que tomó.
+ROLES_EDITAR_ENTREGA_AJENA = _ROLES_CONFIRMAR_COBRO
+# Con la orden en estos estados ya no se corrigen los datos de entrega.
+_ESTADOS_SIN_EDITAR_ENTREGA = (OrdenEstado.ENTREGADO, OrdenEstado.CANCELADO)
+
+
+def tiene_datos_entrega(o) -> bool:
+    """Domicilio, o cliente que pasa a recoger (en espera o ya enviada)."""
+    return bool(o.es_domicilio) or o.estado == OrdenEstado.EN_ESPERA or o.enviada_cocina_at is not None
+
+
+@router.put("/{orden_id}/datos-entrega")
+def editar_datos_entrega(
+    orden_id: int,
+    body: DatosEntregaRequest,
+    current_user: TokenData = Depends(requiere_rol(*_ROLES_CAPTURA_FACTURA)),
+):
+    """Corrige el teléfono (y en domicilio, la dirección) de una orden: a
+    domicilio, o de un cliente que pasa a recoger (2026-12-15, pedido de
+    Centro: no había forma de corregir un error al tomarla).
+
+    Validaciones: orden existe (404) -> tienda (403) -> el vendedor solo
+    corrige las que tomó (403) -> la orden tiene datos de entrega (409) -> no
+    está entregada ni cancelada (409) -> en domicilio la dirección es
+    obligatoria y fuera de domicilio no se admite (422).
+
+    Cambia también la copia de sus transacciones de venta. Cada corrección
+    queda en auditoría (EDITAR_DATOS_ENTREGA) con antes y después. El ticket
+    ya impreso no cambia: se reimprime desde Órdenes."""
+    session = Session()
+    try:
+        orden = session.get(Orden, orden_id, with_for_update=True)
+        if not orden:
+            raise HTTPException(status_code=404, detail="Orden no encontrada")
+        exigir_acceso_a_punto(current_user, orden.punto_id)
+        if orden.tomada_por != current_user.user_id and current_user.rol not in ROLES_EDITAR_ENTREGA_AJENA:
+            raise HTTPException(
+                status_code=403,
+                detail="Solo quien tomó la orden o el responsable corrige sus datos de entrega",
+            )
+        if not tiene_datos_entrega(orden):
+            raise HTTPException(status_code=409, detail="Esta orden es para llevar: no tiene datos de entrega")
+        if orden.estado in _ESTADOS_SIN_EDITAR_ENTREGA:
+            raise HTTPException(
+                status_code=409,
+                detail=f"La orden está {orden.estado.value}: ya no se corrigen sus datos de entrega",
+            )
+        if orden.es_domicilio and body.cliente_direccion is None:
+            raise HTTPException(status_code=422, detail="La dirección es obligatoria en una orden a domicilio")
+        if not orden.es_domicilio and body.cliente_direccion is not None:
+            raise HTTPException(status_code=422, detail="Solo una orden a domicilio lleva dirección")
+
+        antes = {"cliente_telefono": orden.cliente_telefono, "cliente_direccion": orden.cliente_direccion}
+        despues = {"cliente_telefono": body.cliente_telefono, "cliente_direccion": body.cliente_direccion}
+        if antes != despues:
+            orden.cliente_telefono = body.cliente_telefono
+            orden.cliente_direccion = body.cliente_direccion
+            for t in session.execute(
+                select(TransaccionVenta).where(TransaccionVenta.orden_id == orden.id)
+            ).scalars():
+                t.cliente_telefono = body.cliente_telefono
+                t.cliente_direccion = body.cliente_direccion
+            registrar_auditoria(
+                session,
+                accion="EDITAR_DATOS_ENTREGA",
+                entidad="orden",
+                entidad_id=orden.id,
+                usuario_id=current_user.user_id,
+                punto_id=orden.punto_id,
+                detalle={
+                    "numero_orden": orden.numero_orden,
+                    "estado": orden.estado.value,
+                    "antes": antes,
+                    "despues": despues,
+                },
+            )
+            session.commit()
+            session.refresh(orden)
         items = session.execute(
             select(OrdenItem).where(OrdenItem.orden_id == orden.id)
         ).scalars().all()

@@ -139,13 +139,49 @@
       <h2 class="text-xl font-bold text-gray-800 mb-4">Resumen de orden</h2>
 
       <div class="bg-white border border-gray-200 rounded-2xl p-5 mb-4 shadow-sm">
-        <p class="font-semibold text-gray-700 mb-1">
-          {{ form.tipo === 'domicilio' ? `🏠 Domicilio — ${form.cliente_nombre}`
-            : enEspera ? `📞 Pasa a recoger — ${form.cliente_nombre}` : '🥡 Para llevar' }}
-        </p>
-        <div v-if="form.tipo === 'domicilio' || enEspera" class="text-sm text-gray-400 mb-3 space-y-0.5">
-          <p>📞 {{ form.cliente_telefono }}</p>
-          <p v-if="form.tipo === 'domicilio'">📍 {{ form.cliente_direccion }}</p>
+        <!-- Datos del cliente: "Cambiar" los corrige aquí mismo, como lo elegido
+             de un producto (pedido de Centro, 2026-12-15). -->
+        <template v-if="!editandoCliente">
+          <p class="font-semibold text-gray-700 mb-1">
+            {{ form.tipo === 'domicilio' ? `🏠 Domicilio — ${form.cliente_nombre}`
+              : enEspera ? `📞 Pasa a recoger — ${form.cliente_nombre}` : '🥡 Para llevar' }}
+          </p>
+          <div v-if="conDatosCliente" class="text-sm text-gray-400 mb-3 space-y-0.5">
+            <p>📞 {{ form.cliente_telefono }}</p>
+            <p v-if="form.tipo === 'domicilio'">📍 {{ form.cliente_direccion }}</p>
+            <button @click="editandoCliente = true"
+              class="mt-1 text-xs font-semibold text-orange-600 border border-orange-300 hover:bg-orange-50 rounded-lg px-2 py-1">
+              ✏️ Cambiar
+            </button>
+          </div>
+        </template>
+        <div v-else class="space-y-2 mb-3">
+          <p class="font-semibold text-gray-700">
+            {{ form.tipo === 'domicilio' ? '🏠 Domicilio' : '📞 Pasa a recoger' }}
+          </p>
+          <div>
+            <label class="block text-xs font-medium text-gray-600 mb-0.5" for="resumen-nombre">Nombre cliente *</label>
+            <input id="resumen-nombre" v-model="form.cliente_nombre" type="text" autocomplete="off"
+              class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400"
+              :class="errorNombre ? 'border-red-300' : 'border-gray-300'" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-gray-600 mb-0.5" for="resumen-telefono">Teléfono *</label>
+            <input id="resumen-telefono" v-model="form.cliente_telefono" type="tel" autocomplete="off"
+              class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
+          </div>
+          <div v-if="form.tipo === 'domicilio'">
+            <label class="block text-xs font-medium text-gray-600 mb-0.5" for="resumen-direccion">Dirección *</label>
+            <input id="resumen-direccion" v-model="form.cliente_direccion" type="text" autocomplete="off"
+              class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
+          </div>
+          <p v-if="!canStep1" class="text-xs text-red-500">
+            {{ errorNombre || 'Completa los datos marcados con *' }}
+          </p>
+          <button @click="editandoCliente = false" :disabled="!canStep1"
+            class="text-xs font-semibold text-white bg-orange-500 hover:bg-orange-600 rounded-lg px-3 py-1.5 disabled:opacity-40">
+            ✓ Listo
+          </button>
         </div>
         <hr class="mb-3">
 
@@ -209,11 +245,11 @@
           ← Agregar productos
         </button>
         <!-- En espera no se cobra ahora: se guarda y se cobra al llegar el cliente -->
-        <button v-if="enEspera" @click="confirmarOrden" :disabled="loading || !!errorNombre"
+        <button v-if="enEspera" @click="confirmarOrden" :disabled="loading || editandoCliente || !canStep1"
           class="flex-1 bg-violet-600 hover:bg-violet-700 text-white font-bold py-3 rounded-xl transition disabled:opacity-40">
           {{ loading ? 'Guardando...' : `⏸ Guardar en espera — ${formatQ(totalPrecio)}` }}
         </button>
-        <button v-else @click="step = 4" :disabled="!!avisoCargo"
+        <button v-else @click="step = 4" :disabled="!!avisoCargo || editandoCliente"
           class="flex-1 bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 rounded-xl transition disabled:opacity-40">
           Pagar →
         </button>
@@ -523,6 +559,10 @@ const vuelto = computed(() => {
 const esDomicilio = computed(() => form.tipo === 'domicilio')
 // Pasa a recoger y paga al llegar: la orden se guarda en espera, sin pago.
 const enEspera = computed(() => form.tipo === 'recoger')
+// Domicilio y pasa a recoger llevan nombre y teléfono desde el paso 1; en el
+// resumen se corrigen con "Cambiar".
+const conDatosCliente = computed(() => form.tipo === 'domicilio' || enEspera.value)
+const editandoCliente = ref(false)
 const montoEntrega = computed(() => (esDomicilio.value ? montoCargo(cargoEntrega.monto) : 0))
 // Motivo por el que el cargo impide seguir: monto inválido o falta la
 // autorización del responsable.
@@ -927,6 +967,7 @@ function imprimirTicket() {
 
 function resetOrden() {
   step.value = 1
+  editandoCliente.value = false
   cart.value = []
   Object.assign(form, { tipo: '', cliente_nombre: '', cliente_telefono: '', cliente_direccion: '', metodo_pago: '', notas_especiales: '', dinero_recibido: '' })
   Object.assign(factura, datosFacturaVacios())

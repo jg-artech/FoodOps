@@ -25,10 +25,16 @@
           </div>
           <span class="font-bold text-gray-800 tabular-nums shrink-0">{{ formatQ(o.total) }}</span>
         </div>
-        <button @click="elegida = o"
-          class="mt-2 w-full bg-violet-600 hover:bg-violet-700 text-white font-bold py-2.5 rounded-xl text-sm transition">
-          💵 Llegó el cliente: cobrar y enviar a cocina
-        </button>
+        <div class="mt-2 flex gap-2">
+          <button @click="aEditar = o" title="Corregir teléfono"
+            class="shrink-0 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold px-3 rounded-xl text-sm">
+            ✏️ Teléfono
+          </button>
+          <button @click="elegida = o"
+            class="flex-1 bg-violet-600 hover:bg-violet-700 text-white font-bold py-2.5 rounded-xl text-sm transition">
+            💵 Llegó el cliente: cobrar y enviar a cocina
+          </button>
+        </div>
       </li>
     </ul>
   </div>
@@ -36,6 +42,7 @@
   <!-- Fuera de la tarjeta: al enviar la última, la tarjeta se oculta y la
        ventana sigue abierta para imprimir el ticket. -->
   <EnviarACocinaModal v-if="elegida" :orden="elegida" @cerrar="elegida = null" @enviada="alEnviar" />
+  <EditarEntregaModal v-if="aEditar" :orden="aEditar" @cerrar="aEditar = null" @guardada="alCorregir" />
   </div>
 </template>
 
@@ -47,11 +54,13 @@ import { formatQ } from '@/utils/moneda.js'
 import { numeroCorto } from '@/utils/entregasEfectivo.js'
 import { enEsperaVisibles } from '@/utils/ordenEnEspera.js'
 import EnviarACocinaModal from '@/components/EnviarACocinaModal.vue'
+import EditarEntregaModal from '@/components/EditarEntregaModal.vue'
 
 const emit = defineEmits(['enviada'])
 const auth = useAuthStore()
 const ordenes = ref([])
 const elegida = ref(null)
+const aEditar = ref(null)
 let timer = null
 
 const visibles = computed(() => enEsperaVisibles(ordenes.value, auth.user))
@@ -81,6 +90,11 @@ async function cargar() {
 function alEnviar(data) {
   ordenes.value = ordenes.value.filter((o) => o.id !== data.id)
   emit('enviada', data)
+}
+
+function alCorregir(data) {
+  const o = ordenes.value.find((x) => x.id === data.id)
+  if (o) Object.assign(o, data)
 }
 
 defineExpose({ cargar })

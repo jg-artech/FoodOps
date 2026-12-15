@@ -464,6 +464,10 @@ PERMITIDAS_VENDEDOR = {
     # que él tomó; la de otro vendedor le da 403 dentro del handler
     # (test_orden_en_espera.py::test_permisos_para_enviar).
     ("POST", "/api/ordenes/{orden_id}/enviar-cocina"),
+    # Datos de entrega (2026-12-15): el vendedor corrige teléfono y dirección
+    # de las órdenes que tomó; las de otro le dan 403 dentro del handler
+    # (test_datos_entrega.py::test_permisos).
+    ("PUT", "/api/ordenes/{orden_id}/datos-entrega"),
     ("GET", "/api/productos-menu"),
     # Categorías activas y su orden para Nueva orden (migración 017); solo lectura.
     ("GET", "/api/config/categorias"),

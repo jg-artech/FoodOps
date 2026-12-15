@@ -73,6 +73,12 @@
             class="text-xs bg-violet-600 hover:bg-violet-700 text-white px-2 py-1 rounded font-medium">
             💵 Cobrar y enviar
           </button>
+          <!-- Teléfono y dirección (domicilio o pasa a recoger), hasta entregarla -->
+          <button v-if="puedeEditarEntrega(auth.user, orden)" @click="ordenAEditar = orden"
+            title="Corregir teléfono o dirección"
+            class="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-2 py-1 rounded font-medium">
+            ✏️ Entrega
+          </button>
           <!-- Cancelar: motivo y contraseña personal, también en órdenes cobradas -->
           <button v-if="['en_espera','pendiente','preparando'].includes(orden.estado) && puedeCancelar"
             @click="ordenACancelar = orden" title="Cancelar orden" aria-label="Cancelar orden"
@@ -87,6 +93,8 @@
       @cerrar="ordenACancelar = null" @cancelada="alCancelar" />
     <EnviarACocinaModal v-if="ordenAEnviar" :orden="ordenAEnviar"
       @cerrar="ordenAEnviar = null" @enviada="alEnviar" />
+    <EditarEntregaModal v-if="ordenAEditar" :orden="ordenAEditar"
+      @cerrar="ordenAEditar = null" @guardada="alEnviar" />
   </div>
 </template>
 
@@ -102,6 +110,8 @@ import { formatQ } from '@/utils/moneda.js'
 import { ETIQUETAS_ESTADO, TEXTO_ASIGNA_RESPONSABLE, mensajeErrorEstado } from '@/utils/ordenes.js'
 import CancelarOrdenModal from '@/components/CancelarOrdenModal.vue'
 import EnviarACocinaModal from '@/components/EnviarACocinaModal.vue'
+import EditarEntregaModal from '@/components/EditarEntregaModal.vue'
+import { puedeEditarEntrega } from '@/utils/datosEntrega.js'
 import { puedeEnviarACocina } from '@/utils/ordenEnEspera.js'
 
 const auth = useAuthStore()
@@ -155,8 +165,10 @@ const puedeCancelar = computed(() => tieneRol(auth.user, ROLES_CANCELAR_COCINA))
 const puedeMarcarListo = computed(() => tieneRol(auth.user, ROLES_MARCAR_LISTO))
 const puedeMarcarEntregado = computed(() => tieneRol(auth.user, ROLES_MARCAR_ENTREGADO))
 const ordenACancelar = ref(null)
-// Orden en espera que se cobra y se envía a cocina (023).
+// Orden en espera que se cobra y se envía a cocina (023), y corrección de
+// los datos de entrega: la tarjeta toma lo que devuelve el servidor.
 const ordenAEnviar = ref(null)
+const ordenAEditar = ref(null)
 function alEnviar(data) {
   const orden = ordenes.value.find((o) => o.id === data.id)
   if (orden) Object.assign(orden, data)
