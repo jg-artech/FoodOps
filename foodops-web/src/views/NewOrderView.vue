@@ -426,6 +426,7 @@
       :grupos="selectorModal.grupos"
       :fijos="selectorModal.fijos"
       :seleccion-inicial="selectorModal.editandoKey ? selectorModal.seleccionInicial : null"
+      :cantidad-inicial="selectorModal.cantidadInicial"
       :texto-confirmar="selectorModal.editandoKey ? 'Guardar cambios' : 'Confirmar'"
       @confirmar="onSeleccionConfirmada"
       @cancelar="cerrarSelector"
@@ -441,7 +442,9 @@ import { useAuthStore } from '@/store/index'
 import { getMenu, getCategorias, cargarMenu, cargarCategorias, estadoMenu, ordenarPorPrecio } from '@/data/menu.js'
 import PiezaModal from '@/components/PiezaModal.vue'
 import SelectorComponentesModal from '@/components/SelectorComponentesModal.vue'
-import { agregarEntrada, armarEntrada, reemplazarEntrada } from '@/utils/carrito.js'
+import {
+  agregarEntrada, agregarEntradas, armarEntrada, entradasDesdeUnidades, reemplazarEntrada,
+} from '@/utils/carrito.js'
 import api from '@/services/api'
 import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 import { useImpresionTicket } from '@/utils/impresionTicket.js'
@@ -611,6 +614,8 @@ const selectorModal = reactive({
   // Al editar una línea del carrito: su cartKey y lo que ya tenía elegido.
   editandoKey: null,
   seleccionInicial: [],
+  // Unidades con que abre: 1 al agregar, la cantidad de la línea al editar.
+  cantidadInicial: 1,
 })
 
 // Agrupa los componentes elegible=true de una receta usando el grupo_elegible
@@ -751,23 +756,28 @@ function procesarSeleccionOAgregar(item, tipoPieza) {
     selectorModal.tipoPieza = tipoPieza
     selectorModal.grupos = grupos
     selectorModal.fijos = receta.filter((c) => !c.elegible)
+    selectorModal.cantidadInicial = 1
     selectorModal.visible = true
     return
   }
   agregarAlCarrito(item, tipoPieza, [])
 }
 
-function onSeleccionConfirmada(seleccionados) {
+// unidades: lo elegido para cada una (Personalizar con cantidad). Las que
+// quedaron iguales van en la misma línea.
+function onSeleccionConfirmada(unidades) {
   const editandoKey = selectorModal.editandoKey
   cerrarSelector()
-  if (editandoKey) reemplazarEnCarrito(editandoKey, selectorModal.item, selectorModal.tipoPieza, seleccionados)
-  else agregarAlCarrito(selectorModal.item, selectorModal.tipoPieza, seleccionados)
+  const entradas = entradasDesdeUnidades(selectorModal.item, selectorModal.tipoPieza, unidades)
+  if (editandoKey) cart.value = reemplazarEntrada(cart.value, editandoKey, entradas)
+  else cart.value = agregarEntradas(cart.value, entradas)
 }
 
 function cerrarSelector() {
   selectorModal.visible = false
   selectorModal.editandoKey = null
   selectorModal.seleccionInicial = []
+  selectorModal.cantidadInicial = 1
 }
 
 // "Cambiar" solo en productos con opciones para elegir (combos, ¼ Pollo...).
@@ -786,13 +796,10 @@ function editarCartEntry(entry) {
   selectorModal.fijos = receta.filter((c) => !c.elegible)
   selectorModal.editandoKey = entry.cartKey
   selectorModal.seleccionInicial = entry.componentesSeleccionados || []
+  // Abre con todas las unidades de la línea: se corrige el total de cada
+  // opción y puede quedar en varias líneas (o sumarse a otra igual).
+  selectorModal.cantidadInicial = entry.cantidad
   selectorModal.visible = true
-}
-
-// Cambia lo elegido de toda la línea (todas sus unidades), en el mismo lugar
-// del carrito; si queda igual a otra línea, se suman en esa.
-function reemplazarEnCarrito(cartKeyAnterior, item, tipoPieza, componentesSeleccionados) {
-  cart.value = reemplazarEntrada(cart.value, cartKeyAnterior, armarEntrada(item, tipoPieza, componentesSeleccionados))
 }
 
 function agregarAlCarrito(item, tipoPieza, componentesSeleccionados) {
