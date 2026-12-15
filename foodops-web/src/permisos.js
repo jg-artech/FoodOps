@@ -117,9 +117,16 @@ export function faltaResponsable(orden) {
   return orden?.exige_responsable_cocina === true && orden?.responsable_cocina == null
 }
 
+// Domicilio en efectivo (2026-12-15): el piloto cobra al dejar la orden y
+// trae el dinero después, así que la orden se libera sin cobro confirmado.
+export function cobraAlEntregar(orden) {
+  return orden?.es_domicilio === true && orden?.metodo_pago === 'efectivo'
+}
+
 // ¿Falta el cobro para marcar listo o entregado? Sin estado_cobro = cobrada
-// la orden no se libera, en ningún método de pago (el backend responde 409).
-// En efectivo pasa a cobrada al confirmarse la entrega del vendedor.
+// la orden no se libera, en ningún método de pago (el backend responde 409),
+// salvo domicilio en efectivo (cobraAlEntregar). En efectivo pasa a cobrada
+// al confirmarse la entrega del vendedor.
 export function faltaCobro(orden) {
-  return orden?.estado_cobro !== 'cobrada'
+  return orden?.estado_cobro !== 'cobrada' && !cobraAlEntregar(orden)
 }

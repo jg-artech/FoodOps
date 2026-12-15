@@ -40,6 +40,7 @@ from foodops.utils.timeutils import hoy_local, limites_hoy_guatemala, local_day_
 from foodops.db.models import (
     ITEM_TIPO_ENTREGA,
     ITEM_TIPO_PRODUCTO,
+    MOTIVO_TICKET_SALIDA_DOMICILIO,
     NOMBRE_CARGO_ENTREGA,
     TOPE_CARGO_ENTREGA_DEFAULT,
     VUELTO_ENTREGADO,
@@ -52,6 +53,7 @@ from foodops.db.models import (
     OrdenItem,
     PersonalCocina,
     PuntoVenta,
+    TrabajoImpresion,
     TransaccionVenta,
     TipoVenta,
     Usuario,
@@ -158,6 +160,78 @@ def vuelto_pendiente_de_entregar(o: Orden) -> bool:
         return False
     en_flujo_por_lote = o.estado_cobro == ESTADO_COBRO_PENDIENTE or o.vuelto_monto is not None
     return en_flujo_por_lote and o.vuelto_estado != VUELTO_ENTREGADO
+
+
+def cobra_al_entregar(o: Orden) -> bool:
+    """Domicilio en efectivo (2026-12-15): el piloto cobra al dejar la orden y
+    trae el dinero después. La orden pasa a listo y a entregado sin cobro
+    confirmado; el efectivo entra con la entrega por lote del vendedor, y el
+    cierre de caja sigue bloqueado mientras la orden esté pendiente de recibir.
+    Para llevar no cambia."""
+    return bool(o.es_domicilio) and o.metodo_pago == MetodoPago.EFECTIVO
+
+
+def salida_domicilio_impresa(session, orden_id: int) -> bool:
+    """¿Ya se encoló el ticket de salida de esta orden a domicilio?"""
+    return session.execute(
+        select(TrabajoImpresion.id).where(
+            TrabajoImpresion.orden_id == orden_id,
+            TrabajoImpresion.motivo == MOTIVO_TICKET_SALIDA_DOMICILIO,
+        )
+    ).first() is not None
+
+
+def _preparar_salida_domicilio(session, orden: Orden, usuario_id: int) -> None:
+    """Al marcar LISTO una orden a domicilio en efectivo sin cobrar: fija el
+    vuelto (el cajero se lo da al piloto antes de salir) y, con impresora,
+    encola un solo papel con el detalle de la orden, la dirección y el vuelto
+    (ticket_vuelto; sin vuelto, el ticket detallado). El ok del agente marca
+    el vuelto preparado, como en una entrega. Nunca bloquea el cambio de
+    estado: si el encolado falla, el cajero usa Reintentar en Caja."""
+    if salida_domicilio_impresa(session, orden.id):
+        return
+    vuelto = Decimal("0")
+    if orden.dinero_recibido is not None and orden.vuelto:
+        vuelto = max(Decimal(str(orden.vuelto)), Decimal("0"))
+    if vuelto > 0 and orden.vuelto_monto is None:
+        orden.vuelto_monto = vuelto
+    session.flush()
+    punto = session.get(PuntoVenta, orden.punto_id)
+    trabajo_id = None
+    if punto is not None and punto.impresora_activa:
+        # Import local: domain.impresion importa este módulo (_orden_dict).
+        from foodops.domain.impresion import encolar_ticket_orden, encolar_ticket_vuelto
+        try:
+            with session.begin_nested():
+                if vuelto > 0:
+                    vendedor = session.get(Usuario, orden.tomada_por) if orden.tomada_por else None
+                    trabajo = encolar_ticket_vuelto(
+                        session, orden, punto, usuario_id,
+                        vendedor_nombre=(vendedor.nombre_completo or vendedor.username) if vendedor else None,
+                        reimpresion=False,
+                    )
+                else:
+                    trabajo = encolar_ticket_orden(session, orden, punto, usuario_id)
+                trabajo.motivo = MOTIVO_TICKET_SALIDA_DOMICILIO
+                session.flush()
+                trabajo_id = trabajo.id
+        except Exception:
+            logger.exception("No se pudo encolar el ticket de salida de la orden a domicilio %s", orden.id)
+    registrar_auditoria(
+        session,
+        accion="LIBERAR_DOMICILIO_SIN_COBRO",
+        entidad="orden",
+        entidad_id=orden.id,
+        usuario_id=usuario_id,
+        punto_id=orden.punto_id,
+        detalle={
+            "numero_orden": orden.numero_orden,
+            "total": float(orden.total),
+            "recibido": float(orden.dinero_recibido) if orden.dinero_recibido is not None else None,
+            "vuelto": float(vuelto),
+            "trabajo_id": trabajo_id,
+        },
+    )
 
 
 def _orden_dict(
@@ -544,6 +618,7 @@ _ESTADOS_QUE_EXIGEN_RESPONSABLE = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
 # en ningún método de pago (decisión del 2026-12-10). Preparando y asignar
 # responsable siguen permitidos: cocina prepara mientras el vendedor entrega
 # el efectivo; la orden pasa a cobrada al confirmarse su entrega por lote.
+# Excepción: domicilio en efectivo (cobra_al_entregar).
 _ESTADOS_QUE_EXIGEN_COBRO = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
 # Con la orden en estos estados ya no se cambia el responsable.
 _ESTADOS_SIN_CAMBIO_DE_RESPONSABLE = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO, OrdenEstado.CANCELADO)
@@ -647,7 +722,9 @@ def actualizar_estado_orden(
       ROLES_MARCAR_ENTREGADO (el repartidor solo entrega).
     - Una orden cancelada no se reactiva: 409.
     - listo/entregado sin cobro confirmado (estado_cobro distinto de
-      cobrada): 409, en cualquier método de pago.
+      cobrada): 409, en cualquier método de pago, salvo domicilio en efectivo
+      (cobra_al_entregar). Al pasar esa orden a listo sin cobro sale su
+      ticket con el vuelto (_preparar_salida_domicilio).
     """
     nuevo_estado = data.get("estado")
     try:
@@ -679,7 +756,11 @@ def actualizar_estado_orden(
         exigir_acceso_a_punto(current_user, orden.punto_id)
         if orden.estado == OrdenEstado.CANCELADO:
             raise HTTPException(status_code=409, detail="La orden está cancelada y no se puede reactivar")
-        if nuevo_estado_enum in _ESTADOS_QUE_EXIGEN_COBRO and orden.estado_cobro != ESTADO_COBRO_COBRADA:
+        if (
+            nuevo_estado_enum in _ESTADOS_QUE_EXIGEN_COBRO
+            and orden.estado_cobro != ESTADO_COBRO_COBRADA
+            and not cobra_al_entregar(orden)
+        ):
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -708,7 +789,15 @@ def actualizar_estado_orden(
                 ),
             )
 
+        estado_anterior = orden.estado
         orden.estado = nuevo_estado_enum
+        if (
+            nuevo_estado_enum == OrdenEstado.LISTO
+            and estado_anterior != OrdenEstado.LISTO
+            and cobra_al_entregar(orden)
+            and orden.estado_cobro == ESTADO_COBRO_PENDIENTE
+        ):
+            _preparar_salida_domicilio(session, orden, current_user.user_id)
         session.commit()
         return {"id": orden.id, "numero_orden": orden.numero_orden, "estado": orden.estado.value}
     except HTTPException:

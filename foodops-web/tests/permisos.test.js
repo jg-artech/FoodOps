@@ -42,7 +42,7 @@ test('sin sesión no hay botón', () => {
 })
 
 // ─── Responsable de cocina ───
-import { puedeElegirResponsable, faltaResponsable, faltaCobro } from '../src/permisos.js'
+import { puedeElegirResponsable, faltaResponsable, faltaCobro, cobraAlEntregar } from '../src/permisos.js'
 
 const cocinero = { user_id: 30, rol: 'cocinero', punto_id: 8 }
 const sinResponsable = { id: 5, estado: 'pendiente', responsable_cocina: null, exige_responsable_cocina: true }
@@ -78,4 +78,14 @@ test('sin cobro confirmado la orden no se marca lista, en cualquier método de p
   assert.equal(faltaCobro({ ...conResponsable, metodo_pago: 'efectivo', estado_cobro: 'pendiente_recibir' }), true)
   assert.equal(faltaCobro({ ...conResponsable, metodo_pago: 'tarjeta', estado_cobro: 'pendiente_recibir' }), true)
   assert.equal(faltaCobro({ ...conResponsable, metodo_pago: 'efectivo', estado_cobro: 'cobrada' }), false)
+})
+
+test('domicilio en efectivo se libera sin cobro; para llevar y domicilio con tarjeta no', () => {
+  const pendiente = { ...conResponsable, estado_cobro: 'pendiente_recibir' }
+  assert.equal(faltaCobro({ ...pendiente, metodo_pago: 'efectivo', es_domicilio: true }), false)
+  assert.equal(faltaCobro({ ...pendiente, metodo_pago: 'efectivo', es_domicilio: false }), true)
+  assert.equal(faltaCobro({ ...pendiente, metodo_pago: 'tarjeta', es_domicilio: true }), true)
+  assert.equal(cobraAlEntregar({ metodo_pago: 'efectivo', es_domicilio: true }), true)
+  assert.equal(cobraAlEntregar({ metodo_pago: 'efectivo', es_domicilio: false }), false)
+  assert.equal(cobraAlEntregar(null), false)
 })

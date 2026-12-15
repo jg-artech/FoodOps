@@ -106,6 +106,10 @@
       <p class="font-black text-lg uppercase tracking-wide">🏠 Domicilio</p>
       <p v-if="orden.cliente_telefono" class="text-base font-semibold mt-1">📱 {{ orden.cliente_telefono }}</p>
       <p v-if="orden.cliente_direccion" class="text-base font-semibold break-words">📍 {{ orden.cliente_direccion }}</p>
+      <!-- Domicilio en efectivo sin cobrar: lo que el piloto cobra al dejarla. -->
+      <p v-if="cobraAlEntregar(orden) && orden.estado_cobro !== 'cobrada' && orden.total != null" class="text-base font-black mt-1">
+        💵 Cobrar {{ formatQ(orden.total) }} en efectivo
+      </p>
     </div>
 
     <!-- Tipo (para llevar) + quién tomó la orden -->
@@ -161,7 +165,7 @@ import { computed, ref, watch } from 'vue'
 import { getMenu, contenidoDeItem } from '@/data/menu.js'
 import { itemsSinCargo } from '@/utils/cargoEntrega.js'
 import { TEXTO_ASIGNA_RESPONSABLE, TEXTO_ESPERANDO_COBRO, etiquetaEstado } from '@/utils/ordenes.js'
-import { faltaCobro, faltaResponsable } from '@/permisos.js'
+import { cobraAlEntregar, faltaCobro, faltaResponsable } from '@/permisos.js'
 import { formatQ } from '@/utils/moneda.js'
 import { estadoVuelto, montoVuelto, puedeEntregarVuelto } from '@/utils/entregasEfectivo.js'
 

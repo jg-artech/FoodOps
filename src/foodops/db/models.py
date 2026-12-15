@@ -318,6 +318,10 @@ TRABAJO_ESTADO_ERROR = "error"
 MOTIVO_CAJON_COBRO_EFECTIVO = "cobro_efectivo"
 # Motivo fijo del ABRIR_CAJON que crea la confirmación de una entrega (019).
 MOTIVO_CAJON_ENTREGA_EFECTIVO = "entrega_efectivo"
+# Ticket de una orden a domicilio en efectivo que sale al marcarla LISTO,
+# antes del cobro (2026-12-15): al confirmar después la entrega del efectivo
+# ya no se imprime otro.
+MOTIVO_TICKET_SALIDA_DOMICILIO = "salida_domicilio"
 
 
 class TrabajoImpresion(Base):

@@ -37,6 +37,7 @@ from foodops.api.router_ordenes import (
     ESTADO_COBRO_COBRADA,
     ESTADO_COBRO_PENDIENTE,
     _concepto_cobro,
+    salida_domicilio_impresa,
 )
 from foodops.core.audit import registrar_auditoria
 from foodops.core.auth import TokenData, exigir_punto_propio, requiere_rol
@@ -151,6 +152,8 @@ def _orden_corta(o: Orden, recibido: Optional[Decimal] = None) -> dict:
         "estado_cobro": o.estado_cobro,
         "vuelto_estado": o.vuelto_estado,
         "vuelto_monto": float(o.vuelto_monto) if o.vuelto_monto is not None else None,
+        # Domicilio en efectivo: el dinero lo trae el piloto al volver.
+        "es_domicilio": bool(o.es_domicilio),
     }
 
 
@@ -489,7 +492,10 @@ def resolver_entrega(
                 # detalle de la orden y la leyenda VUELTO; sin vuelto, el
                 # ticket detallado (pedido de Centro, 2026-12-13).
                 ticket_orden_id = None
-                if punto is not None and punto.impresora_activa:
+                # Domicilio en efectivo: su papel ya salió al marcarla LISTO,
+                # antes de que el piloto saliera (2026-12-15).
+                ya_salio = salida_domicilio_impresa(session, o.id)
+                if punto is not None and punto.impresora_activa and not ya_salio:
                     if vuelto > 0:
                         trabajo_id = _encolar_ticket_seguro(
                             session, o, punto, current_user.user_id,
@@ -648,7 +654,9 @@ def listar_vueltos(
 ):
     """Vueltos de órdenes cobradas por entrega que el cliente aún no recibe:
     pendientes de preparar (vuelto_estado null) y preparados. Sin canceladas.
-    No depende de la caja: un vuelto pendiente sigue aquí hasta resolverse."""
+    Incluye las órdenes a domicilio en efectivo ya en LISTO, cuyo vuelto lleva
+    el piloto antes del cobro. No depende de la caja: un vuelto pendiente
+    sigue aquí hasta resolverse."""
     pid = _resolve_punto_id(current_user, punto_id)
     if pid is None:
         raise HTTPException(status_code=400, detail="Elige una tienda")
