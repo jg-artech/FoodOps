@@ -424,6 +424,22 @@ una orden a domicilio imprime `Tipo: DOMICILIO` en negrita y doble alto,
 como el nombre del cliente; "Para llevar" no cambia. Ese resaltado
 requiere copiar `escpos.py` al agente de la tienda.
 
+**Domicilio en efectivo (2026-12-15).** El piloto cobra al dejar la orden y
+trae el dinero después, así que una orden a domicilio en efectivo pasa a LISTO
+y a ENTREGADO sin cobro confirmado (`cobra_al_entregar()` en
+`router_ordenes.py`; ENTREGADO sigue exigiendo el vuelto entregado). Al
+marcarla LISTO sin cobro, `_preparar_salida_domicilio()` fija `vuelto_monto`
+(el cajero le da el cambio al piloto antes de salir) y, con
+`impresora_activa`, encola un solo papel con `motivo = "salida_domicilio"`:
+el `ticket_vuelto` (detalle de la orden, dirección y bloque `"vuelto"`) si hay
+vuelto, o el ticket detallado si no. El ok del agente marca el vuelto
+preparado, igual que en una entrega. El encolado va en su SAVEPOINT y nunca
+bloquea el cambio de estado; si falla, el cajero usa Reintentar en Caja. Al
+confirmar después la entrega del efectivo, `resolver_entrega()` no encola otro
+papel para esa orden. Sin impresora no se imprime nada y el cajero marca el
+vuelto preparado a mano. El cierre sigue bloqueado mientras la orden esté
+pendiente de recibir. Para llevar no cambia. No requiere actualizar el agente.
+
 **Ticket de vuelto (`tipo = "ticket_vuelto"`, migración 019).** Lo arma
 `payload_ticket_detallado_con_vuelto()` (`domain/impresion.py`): el
 payload del ticket detallado (`"orden"`, igual que `payload_ticket()`) más
