@@ -53,6 +53,12 @@
                   :class="u.activo ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-500'">
                   {{ u.activo ? 'Activo' : 'Inactivo' }}
                 </span>
+                <!-- Bloqueado por intentos fallidos: el login lo rechaza aunque
+                     la clave sea correcta. Cambiarle la clave lo desbloquea. -->
+                <span v-if="u.bloqueado" class="block mt-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-red-100 text-red-700"
+                  title="Bloqueado 15 minutos por intentos fallidos. Cambiarle la contraseña lo desbloquea.">
+                  🔒 Bloqueado
+                </span>
               </td>
               <td class="px-3 py-2 text-center whitespace-nowrap">
                 <button @click="editar(u)" title="Editar" class="text-blue-500 hover:text-blue-700 px-1">✏️</button>
@@ -125,6 +131,9 @@
             </label>
             <input v-model="form.password" type="text" placeholder="Mínimo 8 caracteres"
               class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-orange-400" />
+            <p v-if="modalEditar" class="text-xs text-gray-400 mt-1">
+              Cambiarla también quita el bloqueo por intentos fallidos.
+            </p>
           </div>
 
           <p v-if="modalError" class="text-red-500 text-xs">{{ modalError }}</p>
@@ -249,6 +258,11 @@ async function guardar() {
   }
   if (!modalEditar.value && form.password.length < 8) {
     modalError.value = 'La contraseña debe tener al menos 8 caracteres'
+    return
+  }
+  // Un espacio al inicio o al final no se ve y luego la clave "no funciona".
+  if (form.password && form.password !== form.password.trim()) {
+    modalError.value = 'La contraseña no puede empezar ni terminar con un espacio'
     return
   }
   if (form.password && form.password.length < 8) {

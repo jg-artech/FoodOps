@@ -147,3 +147,80 @@ def test_admin_no_puede_desactivarse_a_si_mismo(api, datos):
         headers=_auth(datos["admin"]),
     )
     assert r.status_code == 400
+
+
+def test_cambiar_la_clave_quita_el_bloqueo_por_intentos(api, datos, engine):
+    """Caso domicilio1 (2026-12-16): bloqueado por intentos fallidos, admin
+    le cambió la clave y el login seguía respondiendo "Credenciales
+    inválidas" con la clave nueva."""
+    from foodops.api.router_auth import _MAX_INTENTOS
+    from foodops.db.models import AuditLog
+
+    creado = api.post(
+        "/api/auth/usuarios",
+        json={
+            "username": "gu_bloqueado",
+            "email": "gu_bloqueado@test.gt",
+            "password": "Cambiar123!",
+            "rol": "repartidor",
+            "punto_id": datos["centro"],
+        },
+        headers=_auth(datos["admin"]),
+    ).json()
+    for _ in range(_MAX_INTENTOS):
+        r = api.post("/api/auth/login", json={"username": "gu_bloqueado", "password": "equivocada"})
+        assert r.status_code == 401
+    # Bloqueado: ni la clave correcta entra, y el panel lo muestra.
+    r = api.post("/api/auth/login", json={"username": "gu_bloqueado", "password": "Cambiar123!"})
+    assert r.status_code == 401
+    listado = api.get("/api/auth/usuarios", headers=_auth(datos["admin"])).json()
+    assert next(u for u in listado if u["id"] == creado["id"])["bloqueado"] is True
+
+    r = api.patch(
+        f"/api/auth/usuarios/{creado['id']}", json={"password": "NuevaClave456"}, headers=_auth(datos["admin"])
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["bloqueado"] is False
+
+    r = api.post("/api/auth/login", json={"username": "gu_bloqueado", "password": "NuevaClave456"})
+    assert r.status_code == 200, r.text
+
+    # Contador en cero: un error después no lo vuelve a bloquear.
+    api.post("/api/auth/login", json={"username": "gu_bloqueado", "password": "equivocada"})
+    r = api.post("/api/auth/login", json={"username": "gu_bloqueado", "password": "NuevaClave456"})
+    assert r.status_code == 200, r.text
+
+    s = sessionmaker(bind=engine)()
+    try:
+        u = s.get(Usuario, creado["id"])
+        assert (u.intentos_fallidos, u.bloqueado_hasta) == (0, None)
+        auditoria = s.query(AuditLog).filter(
+            AuditLog.accion == "ACTUALIZAR_USUARIO", AuditLog.entidad_id == str(creado["id"]),
+        ).order_by(AuditLog.id.desc()).first()
+        detalle = auditoria.detalle if isinstance(auditoria.detalle, dict) else __import__("json").loads(auditoria.detalle)
+        assert detalle["password_cambiada"] is True
+        assert detalle["desbloqueado"] is True
+        assert detalle["intentos_fallidos_previos"] == _MAX_INTENTOS
+    finally:
+        s.close()
+
+
+def test_cambiar_solo_el_nombre_no_toca_el_bloqueo(api, datos, engine):
+    creado = api.post(
+        "/api/auth/usuarios",
+        json={
+            "username": "gu_bloqueado_nombre",
+            "email": "gu_bloqueado_nombre@test.gt",
+            "password": "Cambiar123!",
+            "rol": "repartidor",
+            "punto_id": datos["centro"],
+        },
+        headers=_auth(datos["admin"]),
+    ).json()
+    for _ in range(5):
+        api.post("/api/auth/login", json={"username": "gu_bloqueado_nombre", "password": "equivocada"})
+    r = api.patch(
+        f"/api/auth/usuarios/{creado['id']}", json={"nombre_completo": "Otro Nombre"}, headers=_auth(datos["admin"])
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["bloqueado"] is True

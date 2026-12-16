@@ -174,7 +174,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 **Reglas aprendidas hoy (obligatorias)**
 - Nunca editar .env.production con sed ni reemplazos de texto. Para secretos, usar un script en Python que valide el formato de DATABASE_URL y DATABASE_SYNC_URL (postgresql://usuario:clave@db:5432/foodops_db) antes de escribir, y que pruebe la conexión por TCP desde la red de Docker antes de recrear api.
 - Una conexión psql por socket local dentro del contenedor no valida la contraseña (pg_hba usa trust para local). Validar siempre por TCP desde la red de Docker.
-- Un bloqueo por intentos fallidos aparece en la tabla usuarios (intentos_fallidos, bloqueado_hasta). Revisarlo antes de suponer que la contraseña está mal.
+- Un bloqueo por intentos fallidos aparece en la tabla usuarios (intentos_fallidos, bloqueado_hasta). Revisarlo antes de suponer que la contraseña está mal. El contador solo vuelve a cero al entrar bien: vencido el bloqueo de 15 minutos, un error más lo bloquea otra vez. Cambiar la clave en Usuarios (PATCH /api/auth/usuarios/{id}) también quita el bloqueo y pone el contador en cero, con desbloqueado e intentos_fallidos_previos en la auditoría, y la lista muestra "🔒 Bloqueado" (2026-12-16, pendiente de desplegar). Antes no lo hacía: el 2026-12-16 domicilio1 (id 10) siguió bloqueado tras dos cambios de clave y se desbloqueó a mano en producción con autorización de Jorge (audit_log 6266, DESBLOQUEAR_USUARIO).
 - Un usuario de rol multitienda sin punto_id no puede operar POS. Los vendedores deben tener punto_id; admin no se usa para vender.
 - El formato de .env.production y las URLs se verifican antes de reiniciar cualquier servicio.
 
@@ -189,3 +189,4 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - Devolución de órdenes pagadas (diseño pendiente).
 - Caso real del 2026-12-13 en Centro (caja 17): vendedor1 registró la orden 619 con Q100 recibidos (el cliente dio Q60) y la duplicó como 621 con Q60; la 621 se cobró (entrega 385) y la 619 se rechazó (entrega 390). Después el responsable canceló las dos ("Mal cambio"), incluida la 621 ya cobrada: la caja 17 cierra con sobrante de Q55 (Q60 si no se entregó el vuelto de Q5). Muestra dos huecos: no hay forma de corregir el recibido de una orden antes de entregarla, y el sistema deja cancelar una orden cobrada.
 - Huecos en los estados de la orden: PUT /status no valida transiciones ni deja auditoría; POST /cancelar acepta órdenes en listo o entregado.
+- El login no revisa usuarios.activo: un usuario desactivado todavía puede entrar (visto el 2026-12-16; sin corregir).

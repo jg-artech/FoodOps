@@ -67,6 +67,11 @@ def verificar_password_con_bloqueo(usuario: Usuario, password: str) -> Optional[
 _ROLES_GESTION_USUARIOS = ("admin", "gerente_general")
 
 
+def _bloqueado(u: Usuario) -> bool:
+    """Bloqueado por intentos fallidos (login o contraseña personal)."""
+    return bool(u.bloqueado_hasta and u.bloqueado_hasta > datetime.utcnow())
+
+
 def _usuario_dict(u: Usuario, punto_nombre: Optional[str] = None) -> dict:
     return {
         "id": u.id,
@@ -77,6 +82,9 @@ def _usuario_dict(u: Usuario, punto_nombre: Optional[str] = None) -> dict:
         "punto_id": u.punto_id,
         "punto_nombre": punto_nombre,
         "activo": u.activo,
+        # Mientras dura, el login responde "Credenciales inválidas" aunque
+        # la clave sea correcta; cambiarle la clave desde aquí lo quita.
+        "bloqueado": _bloqueado(u),
     }
 
 
@@ -462,8 +470,20 @@ def actualizar_usuario(
             usuario.nombre_completo = updates["nombre_completo"]
         if "activo" in updates:
             usuario.activo = updates["activo"]
+        desbloqueo = {}
         if body.password:
             usuario.password_hash = hash_password(body.password)
+            # Quien se quedó fuera suele estar bloqueado por los intentos
+            # fallidos: con la clave nueva, el bloqueo y el contador se
+            # quitan. Si no, el login seguía respondiendo "Credenciales
+            # inválidas" con la clave correcta (domicilio1, 2026-12-16), y el
+            # contador sin reiniciar lo volvía a bloquear al primer error.
+            desbloqueo = {
+                "desbloqueado": _bloqueado(usuario),
+                "intentos_fallidos_previos": usuario.intentos_fallidos or 0,
+            }
+            usuario.intentos_fallidos = 0
+            usuario.bloqueado_hasta = None
 
         punto = session.get(PuntoVenta, usuario.punto_id) if usuario.punto_id else None
         registrar_auditoria(
@@ -473,7 +493,8 @@ def actualizar_usuario(
             entidad_id=usuario.id,
             usuario_id=current_user.user_id,
             punto_id=usuario.punto_id,
-            detalle={k: v for k, v in updates.items()} | ({"password_cambiada": True} if body.password else {}),
+            detalle={k: v for k, v in updates.items()}
+            | ({"password_cambiada": True, **desbloqueo} if body.password else {}),
         )
         session.commit()
         return _usuario_dict(usuario, punto.nombre if punto else None)
