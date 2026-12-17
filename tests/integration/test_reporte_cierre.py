@@ -418,7 +418,7 @@ def test_inventario_del_reporte_calcula_teorico_y_diferencia(api, S, tienda):
     assert r.status_code == 200, r.text
     hoja = load_workbook(BytesIO(r.content))["Inventario"]
     (fila,) = [f for f in hoja.iter_rows(values_only=True) if f[0] == f"Pollo RT {marca}"]
-    assert list(fila[3:]) == [10, 5, 3, 1, 11, 10, 1]
+    assert list(fila[3:]) == [10, 5, 0, 3, 1, 11, 10, 1]
 
 
 def _stock_en_vivo(api, t):

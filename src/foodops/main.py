@@ -16,6 +16,7 @@ from foodops.api.router_entregas_efectivo import router as entregas_efectivo_rou
 from foodops.api.router_gerencia import router as gerencia_router
 from foodops.api.router_impresion import router as impresion_router
 from foodops.api.router_ingresos import router as ingresos_router
+from foodops.api.router_transferencias import router as transferencias_router
 from foodops.api.router_impresion import router_puntos as impresion_puntos_router
 from foodops.api.router_ordenes import router as ordenes_router
 from foodops.api.router_stock import router as stock_router
@@ -48,6 +49,7 @@ app.include_router(caja_router)
 app.include_router(entregas_efectivo_router)
 app.include_router(stock_router)
 app.include_router(ingresos_router)
+app.include_router(transferencias_router)
 app.include_router(gerencia_router)
 app.include_router(config_router)
 app.include_router(abastecimiento_router)

@@ -70,10 +70,18 @@
           <div class="text-3xl mb-1">🗑️</div>
           <div class="font-bold text-gray-700 text-sm">Desperdicio</div>
         </RouterLink>
-        <!-- Lo que recibe la tienda (migración 024): suma en el Ingreso del inventario. -->
-        <RouterLink to="/caja/ingresos" class="col-span-2 bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
+        <!-- Lo que recibe la tienda (migración 024) y lo que manda a otra (025):
+             columnas Ingreso y Salida del inventario. -->
+        <RouterLink to="/caja/ingresos" class="relative bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
           <div class="text-3xl mb-1">📥</div>
-          <div class="font-bold text-gray-700 text-sm">Ingresos (lo que recibe la tienda)</div>
+          <div class="font-bold text-gray-700 text-sm">Ingresos</div>
+          <span v-if="porRecibir" class="absolute top-2 right-2 bg-amber-500 text-white text-xs font-bold rounded-full px-2 py-0.5">
+            {{ porRecibir }} por recibir
+          </span>
+        </RouterLink>
+        <RouterLink to="/caja/salidas" class="bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
+          <div class="text-3xl mb-1">📤</div>
+          <div class="font-bold text-gray-700 text-sm">Salidas a otra tienda</div>
         </RouterLink>
         <RouterLink to="/caja/fondos-repartidor" class="bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
           <div class="text-3xl mb-1">🚚</div>
@@ -116,6 +124,8 @@ const loading = ref(true)
 const submitting = ref(false)
 const errorMsg = ref('')
 const fondoInicial = ref('')
+// Transferencias de otras tiendas en camino hacia esta (aviso en Ingresos).
+const porRecibir = ref(0)
 
 function fechaCorta(iso) {
   if (!iso) return ''
@@ -129,6 +139,9 @@ async function cargar() {
     const { data } = await api.get('/api/caja/actual')
     actual.value = data
     caja.value = data
+    api.get('/api/transferencias/en-curso')
+      .then(({ data: tr }) => { porRecibir.value = tr.por_recibir.length })
+      .catch(() => { porRecibir.value = 0 })
   } catch (e) {
     if (e.response?.status === 404) {
       caja.value = null

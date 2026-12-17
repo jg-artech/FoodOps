@@ -234,7 +234,7 @@
             <table class="w-full">
               <thead class="text-xs text-gray-400 uppercase"><tr>
                 <th class="text-left py-1">Item</th><th class="text-right">Apertura</th><th class="text-right">Ingreso</th>
-                <th class="text-right">Consumo</th><th class="text-right">Desperdicio</th>
+                <th class="text-right">Salida</th><th class="text-right">Consumo</th><th class="text-right">Desperdicio</th>
                 <th class="text-right">Inv. teórico</th><th class="text-right">Cierre</th>
                 <th class="text-right">Diferencia</th>
               </tr></thead>
@@ -243,6 +243,7 @@
                   <td class="py-1">{{ i.nombre }} <span class="text-xs text-gray-400">({{ i.unidad }})</span></td>
                   <td class="text-right tabular-nums">{{ i.apertura ?? '—' }}</td>
                   <td class="text-right tabular-nums">{{ i.ingreso ?? 0 }}</td>
+                  <td class="text-right tabular-nums">{{ i.salida ?? 0 }}</td>
                   <td class="text-right tabular-nums">{{ i.consumo ?? 0 }}</td>
                   <td class="text-right tabular-nums">{{ i.desperdicio ?? 0 }}</td>
                   <td class="text-right tabular-nums font-semibold">{{ i.inv_teorico ?? '—' }}</td>
@@ -253,7 +254,8 @@
             </table>
           </div>
           <p class="text-xs text-gray-400 mt-2">
-            Inv. teórico = apertura + ingreso − consumo (receta de las ventas, sin canceladas) − desperdicio.
+            Inv. teórico = apertura + ingreso − salida (enviado a otras tiendas) − consumo (receta de las ventas,
+            sin canceladas) − desperdicio.
             Diferencia = teórico − cierre: positiva, falta; negativa, sobra.
           </p>
         </template>

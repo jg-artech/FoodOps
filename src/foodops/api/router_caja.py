@@ -1842,26 +1842,28 @@ def _caja_cerrada_accesible(session, caja_id: int, current_user: TokenData):
     return caja, punto
 
 
-def _movimientos_inventario_caja(session, caja: CajaDiaria) -> tuple[dict, dict, dict]:
-    """Ingreso, consumo y desperdicio por item de la apertura al cierre de la
-    caja, con el mismo cálculo que Stock en Vivo (domain/inventario_caja.py)."""
+def _movimientos_inventario_caja(session, caja: CajaDiaria) -> inventario_caja.Movimientos:
+    """Ingreso, salida, consumo y desperdicio por item de la apertura al
+    cierre de la caja, con el mismo cálculo que Stock en Vivo
+    (domain/inventario_caja.py)."""
     desde = caja.created_at or _day_bounds(caja.fecha)[0]
     return inventario_caja.movimientos_inventario(session, caja.punto_id, desde, caja.cerrada_at)
 
 
-def _fila_inventario(item: ItemInventario, cantidades: dict, ingreso: dict, consumo: dict,
-                     desperdicio: dict) -> dict:
-    """Inv. teórico = apertura + ingreso − consumo − desperdicio; diferencia =
-    teórico − cierre (positiva: falta; negativa: sobra). El desperdicio se
+def _fila_inventario(item: ItemInventario, cantidades: dict, mov: inventario_caja.Movimientos) -> dict:
+    """Inv. teórico = apertura + ingreso − salida − consumo − desperdicio;
+    diferencia = teórico − cierre (positiva: falta; negativa: sobra). La
+    salida es lo enviado a otra tienda (migración 025). El desperdicio se
     resta una sola vez: el consumo es el de la receta de las ventas, no
     apertura − cierre. Sin apertura no hay teórico, y sin cierre no hay
     diferencia: quedan nulos y la fila se sigue mostrando."""
     apertura = cantidades.get("apertura")
     cierre = cantidades.get("cierre")
-    entra = ingreso.get(item.id, Decimal("0"))
-    sale = consumo.get(item.id, Decimal("0"))
-    merma = desperdicio.get(item.id, Decimal("0"))
-    teorico = inventario_caja.inv_teorico(apertura, entra, sale, merma)
+    entra = mov.ingreso.get(item.id, Decimal("0"))
+    enviado = mov.salida.get(item.id, Decimal("0"))
+    sale = mov.consumo.get(item.id, Decimal("0"))
+    merma = mov.desperdicio.get(item.id, Decimal("0"))
+    teorico = inventario_caja.inv_teorico(apertura, entra, sale, merma, salida=enviado)
     dif = inventario_caja.diferencia(teorico, cierre)
     return {
         "item_id": item.id,
@@ -1870,6 +1872,7 @@ def _fila_inventario(item: ItemInventario, cantidades: dict, ingreso: dict, cons
         "unidad": item.unidad,
         "apertura": apertura,
         "ingreso": _q2(entra),
+        "salida": _q2(enviado),
         "consumo": _q2(sale),
         "desperdicio": _q2(merma),
         "inv_teorico": _q2(teorico) if teorico is not None else None,
@@ -1948,7 +1951,7 @@ def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
         select(ItemInventario).where(ItemInventario.id.in_(list(cantidades)))
         .order_by(ItemInventario.orden_conteo, ItemInventario.id)
     ).scalars().all() if cantidades else []
-    ingreso, consumo, desperdicio = _movimientos_inventario_caja(session, caja) if items else ({}, {}, {})
+    mov = _movimientos_inventario_caja(session, caja) if items else inventario_caja.Movimientos({}, {}, {}, {})
 
     cancelaciones = session.execute(
         select(AuditLog).where(
@@ -2004,7 +2007,7 @@ def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
         "inventario": {
             "apertura": inventario_dict("apertura"),
             "cierre": inventario_dict("cierre"),
-            "items": [_fila_inventario(i, cantidades[i.id], ingreso, consumo, desperdicio) for i in items],
+            "items": [_fila_inventario(i, cantidades[i.id], mov) for i in items],
         },
         "cancelaciones": [
             {

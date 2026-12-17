@@ -13,6 +13,7 @@ import InventarioView from '@/views/InventarioView.vue'
 import GastosView from '@/views/GastosView.vue'
 import DesperdiciosView from '@/views/DesperdiciosView.vue'
 import IngresosView from '@/views/IngresosView.vue'
+import SalidasView from '@/views/SalidasView.vue'
 import FondosRepartidorView from '@/views/FondosRepartidorView.vue'
 import CierreCajaView from '@/views/CierreCajaView.vue'
 import StockView from '@/views/StockView.vue'
@@ -60,6 +61,7 @@ const routes = [
   { path: '/caja/gastos', component: GastosView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/desperdicios', component: DesperdiciosView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/ingresos', component: IngresosView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
+  { path: '/caja/salidas', component: SalidasView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/fondos-repartidor', component: FondosRepartidorView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/cierre', component: CierreCajaView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   // Historial y reporte de cierres: responsable (su tienda), gerente general y admin.

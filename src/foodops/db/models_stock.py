@@ -114,9 +114,18 @@ class PedidoReabastecimiento(Base):
     anulado_por = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
     anulado_at = Column(DateTime, nullable=True)
     motivo_anulacion = Column(String(200), nullable=True)
+    # Transferencias entre tiendas (migración 025): tipo 'transferencia',
+    # punto_id = la tienda que recibe, origen_punto_id = la que manda.
+    # caja_origen_id: la caja de la que manda al registrar la salida (caja_id
+    # es la caja en que se recibe). recibido_en_apertura: ya iba en el conteo
+    # de apertura de la que recibe; no suma como ingreso.
+    caja_origen_id = Column(Integer, ForeignKey("cajas_diarias.id"), nullable=True)
+    recibido_en_apertura = Column(Boolean, nullable=False, default=False, server_default="false")
 
 
 TIPO_INGRESO = "ingreso"
+TIPO_TRANSFERENCIA = "transferencia"
+ESTADO_EN_CAMINO = "enviado"
 ESTADO_RECIBIDO = "entregado"
 ESTADO_ANULADO = "anulado"
 ORIGEN_BODEGA = "bodega"

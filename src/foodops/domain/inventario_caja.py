@@ -2,11 +2,17 @@
 reporte de cierre, para que los dos den los mismos números (2026-12-17,
 pedido de Jorge).
 
-Inv. teórico = apertura + ingreso − consumo − desperdicio, contado desde la
-apertura de la caja hasta su cierre (o hasta ahora, si sigue abierta):
+Inv. teórico = apertura + ingreso − salida − consumo − desperdicio, contado
+desde la apertura de la caja hasta su cierre (o hasta ahora, si sigue
+abierta):
 
 - ingreso: cantidad recibida de los pedidos de reabastecimiento entregados
-  (confirmado_at es la hora de recepción);
+  (confirmado_at es la hora de recepción): pedidos, ingresos registrados en
+  la tienda (migración 024) y transferencias recibidas de otra tienda
+  (migración 025), salvo las que ya iban en el conteo de apertura;
+- salida: cantidad enviada en transferencias a otra tienda (created_at es la
+  hora de la salida), salvo las anuladas; cuenta aunque la otra tienda aún
+  no la reciba;
 - consumo: componentes por receta de las ventas (transaccion_componentes),
   sin las órdenes canceladas (cancelar no borra su receta);
 - desperdicio: lo registrado en Desperdicios con item de inventario.
@@ -17,24 +23,40 @@ conteo de apertura.
 """
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from sqlalchemy import func, or_, select
 
 from foodops.db.models import Orden, OrdenEstado, TransaccionVenta
 from foodops.db.models_caja import Desperdicio
-from foodops.db.models_stock import PedidoReabastecimiento, PedidoReabastecimientoItem, TransaccionComponente
+from foodops.db.models_stock import (
+    ESTADO_ANULADO,
+    ESTADO_RECIBIDO,
+    TIPO_TRANSFERENCIA,
+    PedidoReabastecimiento,
+    PedidoReabastecimientoItem,
+    TransaccionComponente,
+)
 
 
 def _decimales(filas) -> dict:
     return {item_id: Decimal(str(total)) for item_id, total in filas if total is not None}
 
 
+class Movimientos(NamedTuple):
+    """Por item_inventario_id, en Decimal."""
+
+    ingreso: dict
+    salida: dict
+    consumo: dict
+    desperdicio: dict
+
+
 def movimientos_inventario(
     session, punto_id: int, desde: datetime, hasta: Optional[datetime]
-) -> tuple[dict, dict, dict]:
-    """(ingreso, consumo, desperdicio) por item_inventario_id, en Decimal.
-    Sin hasta (caja abierta) cuenta hasta ahora."""
+) -> Movimientos:
+    """Ingreso, salida, consumo y desperdicio por item_inventario_id, en
+    Decimal. Sin hasta (caja abierta) cuenta hasta ahora."""
 
     def ventana(columna):
         condiciones = [columna >= desde]
@@ -47,9 +69,21 @@ def movimientos_inventario(
         .join(PedidoReabastecimiento, PedidoReabastecimiento.id == PedidoReabastecimientoItem.pedido_id)
         .where(
             PedidoReabastecimiento.punto_id == punto_id,
-            PedidoReabastecimiento.estado == "entregado",
+            PedidoReabastecimiento.estado == ESTADO_RECIBIDO,
+            PedidoReabastecimiento.recibido_en_apertura.is_(False),
             PedidoReabastecimientoItem.cantidad_recibida.isnot(None),
             *ventana(PedidoReabastecimiento.confirmado_at),
+        )
+        .group_by(PedidoReabastecimientoItem.item_inventario_id)
+    ).all())
+    salida = _decimales(session.execute(
+        select(PedidoReabastecimientoItem.item_inventario_id, func.sum(PedidoReabastecimientoItem.cantidad_solicitada))
+        .join(PedidoReabastecimiento, PedidoReabastecimiento.id == PedidoReabastecimientoItem.pedido_id)
+        .where(
+            PedidoReabastecimiento.origen_punto_id == punto_id,
+            PedidoReabastecimiento.tipo == TIPO_TRANSFERENCIA,
+            PedidoReabastecimiento.estado != ESTADO_ANULADO,
+            *ventana(PedidoReabastecimiento.created_at),
         )
         .group_by(PedidoReabastecimientoItem.item_inventario_id)
     ).all())
@@ -73,15 +107,16 @@ def movimientos_inventario(
         )
         .group_by(Desperdicio.item_inventario_id)
     ).all())
-    return ingreso, consumo, desperdicio
+    return Movimientos(ingreso, salida, consumo, desperdicio)
 
 
-def inv_teorico(apertura, ingreso, consumo, desperdicio) -> Optional[Decimal]:
-    """apertura + ingreso − consumo − desperdicio; sin apertura, None."""
+def inv_teorico(apertura, ingreso, consumo, desperdicio, salida=0) -> Optional[Decimal]:
+    """apertura + ingreso − salida − consumo − desperdicio; sin apertura,
+    None."""
     if apertura is None:
         return None
-    return Decimal(str(apertura)) + Decimal(str(ingreso or 0)) - Decimal(str(consumo or 0)) - Decimal(
-        str(desperdicio or 0))
+    return (Decimal(str(apertura)) + Decimal(str(ingreso or 0)) - Decimal(str(salida or 0))
+            - Decimal(str(consumo or 0)) - Decimal(str(desperdicio or 0)))
 
 
 def diferencia(teorico, cierre) -> Optional[Decimal]:

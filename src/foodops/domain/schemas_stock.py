@@ -50,10 +50,11 @@ class StockActualResponse(BaseModel):
     tipo: str
     cantidad_apertura: Decimal
     cantidad_recibida: Decimal
+    salida: Decimal = Decimal("0")  # enviado a otra tienda (migración 025)
     caja_id: Optional[int] = None
     consumo_teorico: Decimal
     desperdicio: Decimal
-    stock_estimado: Decimal  # apertura + recibida − consumo − desperdicio
+    stock_estimado: Decimal  # apertura + recibida − salida − consumo − desperdicio
     cantidad_cierre: Optional[Decimal] = None
     diferencia: Optional[Decimal] = None  # stock_estimado − cierre
     fuga_detectada: Optional[Decimal] = None  # igual a diferencia (nombre anterior)
@@ -368,4 +369,53 @@ class AnularIngresoRequest(BaseModel):
         self.motivo = self.motivo.strip()
         if len(self.motivo) < 3:
             raise ValueError("Escribe el motivo (al menos 3 letras)")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Transferencias entre tiendas (migración 025)
+# ---------------------------------------------------------------------------
+
+
+class TransferenciaCreate(BaseModel):
+    """Salida a otra tienda: a dónde va y cuánto de cada item que se cuenta
+    en apertura y cierre."""
+
+    model_config = {"extra": "forbid"}
+
+    destino_punto_id: int
+    observacion: Annotated[Optional[str], Field(default=None, max_length=300)]
+    items: Annotated[List[IngresoItem], Field(min_length=1, max_length=100)]
+
+    @model_validator(mode="after")
+    def _coherente(self):
+        self.observacion = _texto(self.observacion)
+        ids = [i.item_id for i in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Un item aparece dos veces: súmalo en una sola línea")
+        return self
+
+
+class RecibidoItem(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    item_id: int
+    cantidad: Annotated[Decimal, Field(ge=0, le=99999, max_digits=8, decimal_places=2)]
+
+
+class RecibirTransferenciaRequest(BaseModel):
+    """Lo que de verdad llegó de cada item de la transferencia (0 si no
+    llegó). en_apertura: llegó con la caja cerrada y ya va en el conteo de
+    apertura; queda recibida sin sumar como ingreso."""
+
+    model_config = {"extra": "forbid"}
+
+    items: Annotated[List[RecibidoItem], Field(min_length=1, max_length=100)]
+    en_apertura: bool = False
+
+    @model_validator(mode="after")
+    def _sin_repetir(self):
+        ids = [i.item_id for i in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Un item aparece dos veces")
         return self

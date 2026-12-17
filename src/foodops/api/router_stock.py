@@ -22,6 +22,7 @@ from foodops.db.models import Orden, OrdenEstado, TransaccionVenta
 from foodops.db.models_caja import CajaDiaria, InventarioDetalle, InventarioDiario, ItemInventario
 from foodops.db.models_stock import (
     TIPO_INGRESO,
+    TIPO_TRANSFERENCIA,
     PedidoReabastecimiento,
     PedidoReabastecimientoItem,
     ProductoComponente,
@@ -117,7 +118,8 @@ def _stock_actual(session, punto_id: int) -> list:
     """Stock en Vivo con el mismo cálculo que el inventario del reporte de
     cierre (domain/inventario_caja.py, 2026-12-17): sobre la caja en curso,
     desde su apertura hasta ahora (o hasta su cierre). Estimado = apertura +
-    ingreso − consumo − desperdicio; con conteo de cierre, diferencia =
+    ingreso − salida − consumo − desperdicio (salida: lo enviado a otra
+    tienda, migración 025); con conteo de cierre, diferencia =
     estimado − cierre (positiva: falta). Antes contaba por el día de hoy: con
     la caja de ayer abierta no veía su apertura, el ingreso y el consumo eran
     solo de hoy, no restaba el desperdicio y contaba las órdenes canceladas.
@@ -135,18 +137,19 @@ def _stock_actual(session, punto_id: int) -> list:
         apertura_map = _conteo_caja(session, caja.id, "apertura")
         cierre_map = _conteo_caja(session, caja.id, "cierre")
         desde = caja.created_at or _day_bounds(caja.fecha)[0]
-        ingreso_map, consumo_map, desperdicio_map = inventario_caja.movimientos_inventario(
-            session, punto_id, desde, caja.cerrada_at)
+        mov = inventario_caja.movimientos_inventario(session, punto_id, desde, caja.cerrada_at)
     else:
-        apertura_map = cierre_map = ingreso_map = consumo_map = desperdicio_map = {}
+        apertura_map = cierre_map = {}
+        mov = inventario_caja.Movimientos({}, {}, {}, {})
 
     resultado = []
     for item in items:
         apertura = apertura_map.get(item.id, Decimal("0"))
-        recibido = ingreso_map.get(item.id, Decimal("0"))
-        consumo = consumo_map.get(item.id, Decimal("0"))
-        desperdicio = desperdicio_map.get(item.id, Decimal("0"))
-        stock_estimado = inventario_caja.inv_teorico(apertura, recibido, consumo, desperdicio)
+        recibido = mov.ingreso.get(item.id, Decimal("0"))
+        enviado = mov.salida.get(item.id, Decimal("0"))
+        consumo = mov.consumo.get(item.id, Decimal("0"))
+        desperdicio = mov.desperdicio.get(item.id, Decimal("0"))
+        stock_estimado = inventario_caja.inv_teorico(apertura, recibido, consumo, desperdicio, salida=enviado)
         cierre = cierre_map.get(item.id)
         dif = inventario_caja.diferencia(stock_estimado, cierre)
         resultado.append(
@@ -158,6 +161,7 @@ def _stock_actual(session, punto_id: int) -> list:
                 "caja_id": caja.id if caja else None,
                 "cantidad_apertura": float(apertura),
                 "cantidad_recibida": float(recibido),
+                "salida": float(enviado),
                 "consumo_teorico": float(consumo),
                 "desperdicio": float(desperdicio),
                 "stock_estimado": float(stock_estimado),
@@ -398,9 +402,11 @@ def listar_pedidos_reabastecimiento(
     effective_punto_id = _resolve_punto_id(current_user, punto_id)
     session = Session()
     try:
-        # Los ingresos (migración 024) tienen su propia pantalla.
+        # Los ingresos (migración 024) y las transferencias entre tiendas
+        # (migración 025) tienen su propia pantalla.
         stmt = select(PedidoReabastecimiento).where(
-            PedidoReabastecimiento.punto_id == effective_punto_id, PedidoReabastecimiento.tipo != TIPO_INGRESO)
+            PedidoReabastecimiento.punto_id == effective_punto_id,
+            PedidoReabastecimiento.tipo.notin_((TIPO_INGRESO, TIPO_TRANSFERENCIA)))
         if estado:
             stmt = stmt.where(PedidoReabastecimiento.estado == estado)
         pedidos = session.execute(stmt.order_by(PedidoReabastecimiento.created_at.desc())).scalars().all()

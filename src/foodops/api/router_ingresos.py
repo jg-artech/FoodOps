@@ -162,6 +162,8 @@ def opciones_ingreso(
         raise HTTPException(status_code=400, detail="Elige una tienda")
     session = Session()
     try:
+        punto = session.get(PuntoVenta, pid)
+        empresa_id = punto.empresa_id if punto else None
         return {
             "items": [
                 {"id": i.id, "nombre": i.nombre, "unidad": i.unidad, "tipo": i.tipo}
@@ -175,7 +177,8 @@ def opciones_ingreso(
             "tiendas": [
                 {"id": t.id, "nombre": t.nombre}
                 for t in session.execute(
-                    select(PuntoVenta).where(PuntoVenta.activo.is_(True), PuntoVenta.id != pid)
+                    select(PuntoVenta).where(
+                        PuntoVenta.activo.is_(True), PuntoVenta.id != pid, PuntoVenta.empresa_id == empresa_id)
                     .order_by(PuntoVenta.id)).scalars()
             ],
         }

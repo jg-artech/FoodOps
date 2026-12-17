@@ -34,7 +34,8 @@
               <tr>
                 <th class="text-left px-3 py-2">Item</th>
                 <th class="text-right px-3 py-2">Apertura</th>
-                <th class="text-right px-3 py-2" title="Recibido en pedidos de reabastecimiento desde la apertura">Ingreso</th>
+                <th class="text-right px-3 py-2" title="Recibido desde la apertura: pedidos, ingresos y transferencias de otras tiendas">Ingreso</th>
+                <th class="text-right px-3 py-2" title="Enviado a otras tiendas desde la apertura">Salida</th>
                 <th class="text-right px-3 py-2" title="Receta de las ventas, sin órdenes canceladas">Consumo</th>
                 <th class="text-right px-3 py-2">Desperdicio</th>
                 <th class="text-right px-3 py-2">Inv. teórico</th>
@@ -55,6 +56,10 @@
                   :class="item.cantidad_recibida > 0 ? 'text-blue-600 font-semibold' : 'text-gray-500'">
                   {{ item.cantidad_recibida > 0 ? `+${item.cantidad_recibida}` : 0 }}
                 </td>
+                <td class="px-3 py-2 text-right"
+                  :class="item.salida > 0 ? 'text-purple-600 font-semibold' : 'text-gray-500'">
+                  {{ item.salida > 0 ? `−${item.salida}` : 0 }}
+                </td>
                 <td class="px-3 py-2 text-right text-gray-500">{{ item.consumo_teorico }}</td>
                 <td class="px-3 py-2 text-right text-gray-500">{{ item.desperdicio ?? 0 }}</td>
                 <td class="px-3 py-2 text-right font-bold text-gray-800">{{ item.stock_estimado }}</td>
@@ -72,7 +77,7 @@
         <!-- Mismo cálculo que el inventario del reporte de cierre (2026-12-17). -->
         <p class="text-xs text-gray-400 px-3 py-2 border-t border-gray-100">
           Desde la apertura de la caja en curso (si no hay una abierta, la última).
-          Inv. teórico = apertura + ingreso − consumo − desperdicio.
+          Inv. teórico = apertura + ingreso − salida − consumo − desperdicio.
           <span v-if="hayCierre">Diferencia = teórico − cierre: positiva, falta; negativa, sobra.</span>
           <br />Estado: con regla de abastecimiento, por su mínimo (bajo la mitad, urgente; bajo el mínimo, por pedir);
           sin regla, por los días que alcanza con el consumo promedio de 7 días (menos de 2, urgente; menos de 5, por pedir).
@@ -107,9 +112,14 @@
         🚚 Abastecimiento por responsable
       </RouterLink>
 
-      <RouterLink v-if="!esGerencia" to="/caja/ingresos" class="block text-center bg-orange-500 hover:bg-orange-600 text-white font-semibold py-3 rounded-xl">
-        📥 Registrar lo que llegó a la tienda
-      </RouterLink>
+      <div v-if="!esGerencia" class="grid grid-cols-2 gap-2">
+        <RouterLink to="/caja/ingresos" class="block text-center bg-orange-500 hover:bg-orange-600 text-white font-semibold py-3 rounded-xl">
+          📥 Lo que llegó
+        </RouterLink>
+        <RouterLink to="/caja/salidas" class="block text-center bg-orange-500 hover:bg-orange-600 text-white font-semibold py-3 rounded-xl">
+          📤 Enviar a otra tienda
+        </RouterLink>
+      </div>
       <RouterLink to="/caja/pedidos-reabastecimiento" class="block text-center border border-gray-300 text-gray-600 font-semibold py-3 rounded-xl hover:bg-gray-50">
         📋 Ver pedidos de reabastecimiento
       </RouterLink>

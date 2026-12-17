@@ -13,6 +13,18 @@
       No se pudieron cargar los ingresos: {{ errorCarga }}
     </p>
     <template v-else>
+      <!-- Transferencias de otras tiendas en camino (migración 025): se reciben aquí. -->
+      <div v-if="transferenciasPorRecibir.length" class="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-5">
+        <p class="font-bold text-amber-900 mb-1">
+          🚚 Por recibir de otras tiendas ({{ transferenciasPorRecibir.length }})
+        </p>
+        <p class="text-sm text-amber-800 mb-3">
+          Anota lo que de verdad llegó (viene con lo que mandaron) y confirma. Suma en el Ingreso de esta caja.
+        </p>
+        <TransferenciaPorRecibir v-for="t in transferenciasPorRecibir" :key="t.id" :transferencia="t" :caja="cajaTransferencias"
+          :puede-registrar="puedeRegistrar" @recibida="recargar" />
+      </div>
+
       <!-- Lo que llega en un pedido se recibe en el pedido, no aquí: sumaría dos veces. -->
       <div v-if="pedidosPorRecibir.length" class="bg-blue-50 border border-blue-200 rounded-2xl p-4 mb-5 text-sm">
         <p class="font-bold text-blue-900 mb-1">
@@ -58,10 +70,14 @@
           <option v-for="b in opciones.bodegas" :key="b.id" :value="b.id">{{ b.nombre }}</option>
         </select>
         <select v-if="form.origen_tipo === 'tienda'" v-model="form.origen_punto_id"
-          class="w-full border border-gray-300 rounded-xl px-3 py-3 mb-3">
+          class="w-full border border-gray-300 rounded-xl px-3 py-3 mb-1">
           <option :value="null" disabled>Elige la tienda</option>
           <option v-for="t in opciones.tiendas" :key="t.id" :value="t.id">{{ t.nombre }}</option>
         </select>
+        <p v-if="form.origen_tipo === 'tienda'" class="text-xs mb-3"
+          :class="avisoTienda ? 'text-red-600 font-semibold' : 'text-gray-500'">
+          {{ avisoTienda || 'Usa esta opción solo si la otra tienda no registró la salida; si la registró, recíbela en "Por recibir de otras tiendas".' }}
+        </p>
         <input v-if="form.origen_tipo === 'otro'" v-model="form.origen_detalle" type="text" maxlength="100"
           placeholder="Ej: compra en el mercado, proveedor de pollo"
           class="w-full border border-gray-300 rounded-xl px-3 py-3 mb-3" />
@@ -91,6 +107,28 @@
         </button>
         <p v-if="errorForm && form.origen_tipo" class="text-xs text-gray-400 mt-2 text-center">{{ errorForm }}</p>
       </div>
+
+      <!-- Transferencias recibidas en esta caja -->
+      <template v-if="transferenciasRecibidas.length">
+        <h2 class="text-sm font-bold text-gray-500 uppercase tracking-wider mb-3">Recibido de otras tiendas en esta caja</h2>
+        <div class="space-y-3 mb-6">
+          <div v-for="t in transferenciasRecibidas" :key="t.id" class="bg-white border border-gray-200 rounded-xl p-3">
+            <p class="font-semibold text-gray-800">🏪 De {{ t.origen_nombre }} · #{{ t.id }}</p>
+            <p class="text-xs text-gray-400">
+              Recibida {{ hora(t.recibido_at) }} · {{ t.recibido_por || '—' }}
+              <template v-if="t.recibido_en_apertura"> · ya iba en el conteo de apertura (no suma)</template>
+            </p>
+            <ul class="mt-2 text-sm text-gray-700">
+              <li v-for="i in t.items" :key="i.item_id" class="flex justify-between gap-2">
+                <span>{{ i.nombre }}</span>
+                <span class="tabular-nums" :class="i.recibido !== i.enviado ? 'text-amber-700 font-semibold' : ''">
+                  {{ i.recibido }} {{ i.unidad }}<template v-if="i.recibido !== i.enviado"> (mandaron {{ i.enviado }})</template>
+                </span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </template>
 
       <!-- Lista de la caja -->
       <h2 class="text-sm font-bold text-gray-500 uppercase tracking-wider mb-3">
@@ -131,7 +169,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import api from '@/services/api'
 import { normalizarError } from '@/services/impresion.js'
+import TransferenciaPorRecibir from '@/components/TransferenciaPorRecibir.vue'
 import { hora } from '@/utils/entregasEfectivo.js'
+import { avisoIngresoDeTienda } from '@/utils/transferencias.js'
 import {
   ORIGENES, cantidadDe, cuerpoIngreso, errorIngreso, iconoOrigen, lineasIngreso, resumenIngreso, tituloPedido,
 } from '@/utils/ingresos.js'
@@ -145,6 +185,9 @@ const caja = ref(null)
 const puedeRegistrar = ref(false)
 const ingresos = ref([])
 const pedidosPorRecibir = ref([])
+const transferenciasPorRecibir = ref([])
+const transferenciasRecibidas = ref([])
+const cajaTransferencias = ref(null)
 const opciones = reactive({ items: [], bodegas: [], tiendas: [] })
 
 function formVacio() {
@@ -157,6 +200,7 @@ const form = reactive(formVacio())
 
 const lineas = computed(() => lineasIngreso(opciones.items, form.cantidades))
 const errorForm = computed(() => errorIngreso(form, opciones.items))
+const avisoTienda = computed(() => avisoIngresoDeTienda(form, transferenciasPorRecibir.value))
 
 function elegirOrigen(clave) {
   form.origen_tipo = clave
@@ -172,10 +216,14 @@ function nombreOrigen() {
 }
 
 async function cargar() {
-  const [{ data: lista }, { data: op }] = await Promise.all([
+  const [{ data: lista }, { data: op }, { data: tr }] = await Promise.all([
     api.get('/api/ingresos/en-curso'),
     api.get('/api/ingresos/opciones'),
+    api.get('/api/transferencias/en-curso'),
   ])
+  transferenciasPorRecibir.value = tr.por_recibir
+  transferenciasRecibidas.value = tr.recibidas
+  cajaTransferencias.value = tr.caja
   caja.value = lista.caja
   puedeRegistrar.value = lista.puede_registrar
   ingresos.value = lista.ingresos
@@ -185,9 +233,18 @@ async function cargar() {
   opciones.tiendas = op.tiendas
 }
 
+async function recargar() {
+  try {
+    await cargar()
+  } catch (e) {
+    errorCarga.value = normalizarError(e).mensaje
+  }
+}
+
 async function registrar() {
   if (errorForm.value || enviando.value) return
-  if (!window.confirm(resumenIngreso(nombreOrigen(), opciones.items, form.cantidades, pedidosPorRecibir.value))) return
+  const texto = resumenIngreso(nombreOrigen(), opciones.items, form.cantidades, pedidosPorRecibir.value, [avisoTienda.value])
+  if (!window.confirm(texto)) return
   errorMsg.value = ''
   enviando.value = true
   try {

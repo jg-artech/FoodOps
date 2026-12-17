@@ -81,12 +81,13 @@ export function itemsEnPedidos(pedidos, items, cantidades) {
 // Texto para confirmar antes de registrar: un error de dedo (100 en vez de
 // 10) infla el inventario teórico hasta que se anule. Si un item viene en un
 // pedido por recibir, avisa: recibirlo aquí y en el pedido lo sumaría dos veces.
-export function resumenIngreso(origenNombre, items, cantidades, pedidos = []) {
+// extra: otros avisos (por ejemplo, una transferencia en camino de esa tienda).
+export function resumenIngreso(origenNombre, items, cantidades, pedidos = [], extra = []) {
   const lineas = lineasIngreso(items, cantidades).map((l) => `• ${l.item.nombre}: ${l.cantidad} ${l.item.unidad}`)
-  const avisos = itemsEnPedidos(pedidos, items, cantidades).map(
+  const avisos = [...extra.filter(Boolean), ...itemsEnPedidos(pedidos, items, cantidades).map(
     (c) => `⚠️ ${c.nombre} viene en el pedido ${c.pedidos.map((id) => `#${id}`).join(', ')} por recibir.`,
-  )
-  if (avisos.length) {
+  )]
+  if (avisos.length > extra.filter(Boolean).length) {
     avisos.push('Si es lo mismo, cancela y recíbelo en Pedidos de reabastecimiento: anotarlo aquí lo sumaría dos veces.')
   }
   return [`Ingreso desde ${origenNombre}:`, ...lineas, '', ...avisos, ...(avisos.length ? [''] : []), '¿Registrarlo?']
