@@ -410,6 +410,18 @@ esos campos y el ticket imprime el nombre completo, como antes. El campo
 y debajo cada componente con su cantidad. El ticket del navegador
 (`ticket.js`) no cambió.
 
+**Sin repetir el producto entre sus componentes (2026-12-17).** Si un
+componente es el mismo producto (mismo nombre sin importar mayúsculas,
+tildes, puntos, orden de las palabras ni `½` o `1/2`, y una unidad por cada
+una vendida), `agregar_componentes()` no lo pone en `componentes`: "1x ½ Lb
+Costilla" ya no lleva debajo "1 1/2 Lb Costilla". Vale para los fijos de la
+receta y para lo elegido; con otra cantidad ("Pollo Doble" que lleva 2) sí
+se imprime. Es solo el ticket del agente: la receta no cambia, el inventario
+se descuenta igual (sale de `producto_componentes` al registrar la venta) y
+la tarjeta de Cocina sigue igual. Si a un producto no le queda ningún
+componente, el agente imprime solo `1x Producto`. Como lo hace el servidor,
+no requiere actualizar el agente.
+
 **Productos repetidos y domicilio (2026-12-14).** Después de
 `agregar_componentes()`, `payload_ticket()` pasa los items por
 `consolidar_items()`: el mismo producto del menú (`producto_base`) al mismo

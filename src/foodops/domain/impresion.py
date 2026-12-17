@@ -6,6 +6,7 @@ circular (router_impresion ya importa de router_ordenes).
 """
 import logging
 import re
+import unicodedata
 from datetime import datetime
 from typing import Optional
 
@@ -111,6 +112,28 @@ def _desglosar(nombre: str) -> tuple[str, list[tuple[str, int]]]:
     return m.group(1), extras
 
 
+# Fracciones Unicode que se escriben distinto en el menú y en inventario
+# ("½ Lb Costilla" y "1/2 Lb Costilla").
+_FRACCIONES = str.maketrans({"½": " 1/2 ", "¼": " 1/4 ", "¾": " 3/4 ", "⅓": " 1/3 ", "⅔": " 2/3 ", "⅛": " 1/8 "})
+
+
+def clave_nombre(nombre: str) -> tuple:
+    """Palabras del nombre sin mayúsculas, tildes ni puntos, en orden
+    alfabético, con las fracciones escritas como 1/2: "½ Lb Costilla",
+    "1/2 lb. costilla" y "Costilla 1/2 Lb" dan lo mismo; "Arroz con verdura"
+    y "Arroz", no."""
+    texto = unicodedata.normalize("NFKD", (nombre or "").translate(_FRACCIONES))
+    texto = "".join(ch for ch in texto if not unicodedata.combining(ch)).lower()
+    return tuple(sorted(p.strip(".") for p in re.findall(r"[a-z0-9/.]+", texto) if p.strip(".")))
+
+
+def repite_el_producto(componente: str, cantidad_por_unidad: float, clave_producto: tuple) -> bool:
+    """El componente es el mismo producto (una unidad por cada una vendida):
+    en el ticket sale como "1x ½ Lb Costilla" y debajo "1 1/2 Lb Costilla"
+    (pedido de Jorge, 2026-12-17). Solo se omite al imprimir."""
+    return round(float(cantidad_por_unidad), 4) == 1 and clave_nombre(componente) == clave_producto
+
+
 def _formato_cantidad(n: float) -> str:
     """Enteros sin decimales; fracciones con hasta 2 decimales (1.5, no 1.50)."""
     n = round(float(n), 2)
@@ -128,6 +151,14 @@ def agregar_componentes(session, items: list) -> None:
     El producto se busca por nombre entre los activos del menú, como Cocina
     (orden_items no guarda producto_menu_id). Si no se encuentra, el item
     queda sin componentes y el ticket imprime el nombre completo, como antes.
+
+    Un componente que es el mismo producto (mismo nombre, sin importar
+    mayúsculas, tildes, orden de las palabras ni ½ o 1/2, y una unidad por
+    cada una vendida) no se imprime: "1x ½ Lb Costilla" no repite debajo
+    "1 1/2 Lb Costilla" (pedido de Jorge, 2026-12-17). Es solo el ticket: la
+    receta no cambia y el inventario se descuenta igual (sale de
+    producto_componentes al registrar la venta, no de aquí); la tarjeta de
+    Cocina tampoco cambia.
     """
     nombres = {i["producto"] for i in items if (i.get("tipo") or ITEM_TIPO_PRODUCTO) == ITEM_TIPO_PRODUCTO}
     if not nombres:
@@ -159,12 +190,11 @@ def agregar_componentes(session, items: list) -> None:
         if producto is None:
             continue
         cantidad = float(item.get("cantidad") or 0)
+        clave = clave_nombre(base)
         componentes = [
             {"nombre": n, "cantidad": _formato_cantidad(c * cantidad)}
-            for n, c in fijos.get(producto.id, [])
-        ] + [
-            {"nombre": n, "cantidad": _formato_cantidad(c * cantidad)}
-            for n, c in extras
+            for n, c in fijos.get(producto.id, []) + extras
+            if not repite_el_producto(n, c, clave)
         ]
         item["producto_base"] = base
         item["componentes"] = componentes

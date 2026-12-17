@@ -1105,6 +1105,73 @@ def test_ticket_detalla_componentes_como_cocina(engine, ctx):
         s.close()
 
 
+def test_ticket_no_repite_el_producto_entre_sus_componentes(engine, ctx):
+    """Pedido de Jorge (2026-12-17): "1x ½ Lb Costilla" imprimía debajo
+    "1 1/2 Lb Costilla", que es el mismo producto. El ticket lo omite, sea
+    fijo de la receta o elegido; la receta queda igual (el inventario se
+    descuenta de ella al vender, no del ticket)."""
+    from foodops.db.models_caja import ItemInventario
+    from foodops.db.models_stock import ProductoComponente, ProductoMenu
+    from foodops.domain.impresion import payload_ticket
+
+    sufijo = uuid.uuid4().hex[:8]
+    s = sessionmaker(bind=engine)()
+    try:
+        def item(nombre, n):
+            i = ItemInventario(nombre=nombre, tipo="vendible", unidad="porción", orden_conteo=n)
+            s.add(i)
+            s.flush()
+            return i
+
+        chirmol = item(f"Chirmol {sufijo}", 1)
+        costilla = item(f"1/2 Lb Costilla {sufijo}", 2)
+        frijol = item(f"Frijol {sufijo}", 3)
+        doble = item(f"Pollo Doble {sufijo}", 4)
+        media = ProductoMenu(nombre=f"½ Lb Costilla {sufijo}", precio=30, categoria="costillas")
+        # Mismo nombre pero 2 por unidad: no es "el mismo producto", se imprime.
+        pollo_doble = ProductoMenu(nombre=f"Pollo Doble {sufijo}", precio=60, categoria="pollos")
+        s.add_all([media, pollo_doble])
+        s.flush()
+        s.add_all([
+            ProductoComponente(producto_menu_id=media.id, item_inventario_id=chirmol.id, cantidad=1),
+            ProductoComponente(producto_menu_id=media.id, item_inventario_id=costilla.id, cantidad=1),
+            ProductoComponente(producto_menu_id=media.id, item_inventario_id=frijol.id, cantidad=1,
+                               elegible=True, grupo_elegible=1, nombre_grupo="Guarnición"),
+            ProductoComponente(producto_menu_id=pollo_doble.id, item_inventario_id=doble.id, cantidad=2),
+        ])
+        punto = s.get(PuntoVenta, ctx["tiendas"]["agente"])
+        orden = Orden(punto_id=punto.id, numero_orden=f"TEST-{sufijo}", metodo_pago=MetodoPago.EFECTIVO,
+                      total=180, estado=OrdenEstado.PENDIENTE, estado_cobro="pendiente_recibir")
+        s.add(orden)
+        s.flush()
+        s.add_all([
+            OrdenItem(orden_id=orden.id, producto=f"{media.nombre} (Frijol {sufijo} (porción))", cantidad=2,
+                      precio_unitario=30, subtotal=60),
+            # Elegido con el mismo nombre del producto: tampoco se repite.
+            OrdenItem(orden_id=orden.id, producto=f"{media.nombre} (1/2 Lb Costilla {sufijo})", cantidad=1,
+                      precio_unitario=60, subtotal=60),
+            OrdenItem(orden_id=orden.id, producto=pollo_doble.nombre, cantidad=1, precio_unitario=60, subtotal=60),
+        ])
+        s.flush()
+
+        items = payload_ticket(s, orden, punto)["orden"]["items"]
+        media_d, media_eligio_d, doble_d = items
+        assert media_d["producto_base"] == media.nombre
+        assert media_d["componentes"] == [
+            {"nombre": f"Chirmol {sufijo}", "cantidad": "2"},
+            {"nombre": f"Frijol {sufijo}", "cantidad": "2"},
+        ]
+        assert media_eligio_d["componentes"] == [{"nombre": f"Chirmol {sufijo}", "cantidad": "1"}]
+        assert doble_d["componentes"] == [{"nombre": f"Pollo Doble {sufijo}", "cantidad": "2"}]
+        # La receta no cambia: la costilla se sigue descontando al vender.
+        receta = {c.item_inventario_id for c in s.execute(
+            select(ProductoComponente).where(ProductoComponente.producto_menu_id == media.id)).scalars()}
+        assert costilla.id in receta
+    finally:
+        s.rollback()
+        s.close()
+
+
 def test_ticket_junta_el_mismo_combo_con_elecciones_distintas(engine, ctx):
     """Pedido de Centro (2026-12-14): dos líneas del mismo combo, con bebida
     y guarniciones distintas, salen en el ticket como una sola línea con la
