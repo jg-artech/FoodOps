@@ -21,6 +21,7 @@ from foodops.core.config import settings
 from foodops.db.models import Orden, OrdenEstado, TransaccionVenta
 from foodops.db.models_caja import CajaDiaria, InventarioDetalle, InventarioDiario, ItemInventario
 from foodops.db.models_stock import (
+    TIPO_INGRESO,
     PedidoReabastecimiento,
     PedidoReabastecimientoItem,
     ProductoComponente,
@@ -397,7 +398,9 @@ def listar_pedidos_reabastecimiento(
     effective_punto_id = _resolve_punto_id(current_user, punto_id)
     session = Session()
     try:
-        stmt = select(PedidoReabastecimiento).where(PedidoReabastecimiento.punto_id == effective_punto_id)
+        # Los ingresos (migración 024) tienen su propia pantalla.
+        stmt = select(PedidoReabastecimiento).where(
+            PedidoReabastecimiento.punto_id == effective_punto_id, PedidoReabastecimiento.tipo != TIPO_INGRESO)
         if estado:
             stmt = stmt.where(PedidoReabastecimiento.estado == estado)
         pedidos = session.execute(stmt.order_by(PedidoReabastecimiento.created_at.desc())).scalars().all()

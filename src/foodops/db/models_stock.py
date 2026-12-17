@@ -101,6 +101,40 @@ class PedidoReabastecimiento(Base):
     # mismo pedido, solo con más contexto de origen.
     responsable_tipo = Column(String(30), nullable=True)
     fecha_envio = Column(Date, nullable=True)
+    # Ingresos de inventario (migración 024): tipo 'ingreso', ya recibido al
+    # registrarlo. Origen: bodega (centro de distribución), otra tienda u
+    # otro (con detalle). caja_id: la caja abierta al registrarlo. Anulado:
+    # estado 'anulado', que no suma al inventario.
+    origen_tipo = Column(String(20), nullable=True)
+    origen_bodega_id = Column(Integer, ForeignKey("bodegas.id"), nullable=True)
+    origen_punto_id = Column(Integer, ForeignKey("puntos_venta.id"), nullable=True)
+    origen_detalle = Column(String(100), nullable=True)
+    caja_id = Column(Integer, ForeignKey("cajas_diarias.id"), nullable=True)
+    observacion = Column(String(300), nullable=True)
+    anulado_por = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    anulado_at = Column(DateTime, nullable=True)
+    motivo_anulacion = Column(String(200), nullable=True)
+
+
+TIPO_INGRESO = "ingreso"
+ESTADO_RECIBIDO = "entregado"
+ESTADO_ANULADO = "anulado"
+ORIGEN_BODEGA = "bodega"
+ORIGEN_TIENDA = "tienda"
+ORIGEN_OTRO = "otro"
+
+
+class Bodega(Base):
+    """Ubicación que no es tienda (migración 024): el centro de distribución
+    de donde salen los productos a las tiendas. Sin inventario propio
+    todavía."""
+
+    __tablename__ = "bodegas"
+
+    id = Column(Integer, primary_key=True)
+    nombre = Column(String(100), nullable=False, unique=True)
+    activo = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 class PedidoReabastecimientoItem(Base):

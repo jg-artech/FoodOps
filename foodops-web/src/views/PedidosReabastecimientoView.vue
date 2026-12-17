@@ -78,6 +78,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/store/index'
 import api from '@/services/api'
 
@@ -90,7 +91,9 @@ const tabs = [
   { value: 'entregado', label: 'Entregados' },
 ]
 
-const estadoActivo = ref('pendiente')
+// ?estado=confirmado abre en esa pestaña (el aviso de Ingresos lleva a recibir).
+const route = useRoute()
+const estadoActivo = ref(tabs.some((t) => t.value === route.query.estado) ? route.query.estado : 'pendiente')
 const estadoActivoLabel = computed(() => tabs.find((t) => t.value === estadoActivo.value)?.label.toLowerCase())
 const pedidos = ref([])
 const loading = ref(true)

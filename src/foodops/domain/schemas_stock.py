@@ -300,3 +300,72 @@ class PedidoAbastecimientoItemIn(BaseModel):
 class PedidoAbastecimientoCrearRequest(BaseModel):
     responsable_tipo: ResponsableAbastecimiento
     items: Annotated[List[PedidoAbastecimientoItemIn], Field(min_length=1, max_length=200)]
+
+
+# ---------------------------------------------------------------------------
+# Ingresos de inventario por tienda (migración 024)
+# ---------------------------------------------------------------------------
+
+
+class IngresoItem(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    item_id: int
+    cantidad: Annotated[Decimal, Field(gt=0, le=99999, max_digits=8, decimal_places=2)]
+
+
+def _texto(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    v = v.strip()
+    return v or None
+
+
+class IngresoCreate(BaseModel):
+    """Lo que recibió la tienda: origen y cantidades de los items que se
+    cuentan en apertura y cierre. Origen bodega (el centro de distribución),
+    tienda (otra tienda) u otro (con detalle: compra, proveedor...)."""
+
+    model_config = {"extra": "forbid"}
+
+    origen_tipo: Annotated[str, Field(pattern="^(bodega|tienda|otro)$")]
+    origen_bodega_id: Optional[int] = None
+    origen_punto_id: Optional[int] = None
+    origen_detalle: Annotated[Optional[str], Field(default=None, max_length=100)]
+    observacion: Annotated[Optional[str], Field(default=None, max_length=300)]
+    items: Annotated[List[IngresoItem], Field(min_length=1, max_length=100)]
+
+    @model_validator(mode="after")
+    def _coherente(self):
+        self.origen_detalle = _texto(self.origen_detalle)
+        self.observacion = _texto(self.observacion)
+        if self.origen_tipo == "bodega":
+            if self.origen_bodega_id is None or self.origen_punto_id is not None:
+                raise ValueError("Elige la bodega de donde viene")
+        elif self.origen_tipo == "tienda":
+            if self.origen_punto_id is None or self.origen_bodega_id is not None:
+                raise ValueError("Elige la tienda de donde viene")
+        else:
+            if self.origen_bodega_id is not None or self.origen_punto_id is not None:
+                raise ValueError("Con origen 'otro' no se elige bodega ni tienda")
+            if not self.origen_detalle or len(self.origen_detalle) < 3:
+                raise ValueError("Escribe de dónde viene (al menos 3 letras)")
+        if self.origen_tipo != "otro":
+            self.origen_detalle = None
+        ids = [i.item_id for i in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Un item aparece dos veces: súmalo en una sola línea")
+        return self
+
+
+class AnularIngresoRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    motivo: Annotated[str, Field(min_length=3, max_length=200)]
+
+    @model_validator(mode="after")
+    def _motivo(self):
+        self.motivo = self.motivo.strip()
+        if len(self.motivo) < 3:
+            raise ValueError("Escribe el motivo (al menos 3 letras)")
+        return self

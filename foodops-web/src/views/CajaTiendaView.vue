@@ -70,6 +70,11 @@
           <div class="text-3xl mb-1">🗑️</div>
           <div class="font-bold text-gray-700 text-sm">Desperdicio</div>
         </RouterLink>
+        <!-- Lo que recibe la tienda (migración 024): suma en el Ingreso del inventario. -->
+        <RouterLink to="/caja/ingresos" class="col-span-2 bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
+          <div class="text-3xl mb-1">📥</div>
+          <div class="font-bold text-gray-700 text-sm">Ingresos (lo que recibe la tienda)</div>
+        </RouterLink>
         <RouterLink to="/caja/fondos-repartidor" class="bg-white border border-gray-200 rounded-2xl p-5 text-center shadow-sm hover:border-orange-300">
           <div class="text-3xl mb-1">🚚</div>
           <div class="font-bold text-gray-700 text-sm">Fondos Repartidor</div>

@@ -107,6 +107,9 @@
         🚚 Abastecimiento por responsable
       </RouterLink>
 
+      <RouterLink v-if="!esGerencia" to="/caja/ingresos" class="block text-center bg-orange-500 hover:bg-orange-600 text-white font-semibold py-3 rounded-xl">
+        📥 Registrar lo que llegó a la tienda
+      </RouterLink>
       <RouterLink to="/caja/pedidos-reabastecimiento" class="block text-center border border-gray-300 text-gray-600 font-semibold py-3 rounded-xl hover:bg-gray-50">
         📋 Ver pedidos de reabastecimiento
       </RouterLink>
