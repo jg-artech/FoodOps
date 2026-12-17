@@ -66,6 +66,7 @@ Restaurante "Asados a la Leña" con 3 tiendas: Local Centro (id 2), Local Jordá
 - La primera asignación pasa la orden de pendiente a preparando y guarda en_preparacion_at. Cada cambio queda en auditoría con antes y después.
 - No se cambia el responsable con la orden en listo, entregado o cancelado (409).
 - Sin responsable no se marca listo ni entregado (409). Excepción: órdenes anteriores a la migración 016 (exige_responsable_cocina = false).
+- Tiempo transcurrido en Cocina (2026-12-17, reporte de Centro; sin desplegar): la tarjeta se quedaba en "0 min" (y sin pasar a naranja ni rojo) hasta recargar la ventana. Desde 7c75681 (2026-12-15) minutos leía Date.now() a través de otro computed, y Vue 3.4+ no lo recalcula si la fecha no cambia. Ahora KitchenView pasa un reloj reactivo (ahora, cada segundo) y la tarjeta calcula con minutosDesde() de utils/tiempoCocina.js. No leer Date.now() dentro de un computed.
 - Si una tienda no tiene personal activo, Cocina no puede marcar LISTO: cargar el personal antes de operar una tienda nueva.
 
 ## Menú: productos y categorías (migraciones 015 y 017)

@@ -42,6 +42,7 @@
           v-for="orden in ordenes"
           :key="orden.id"
           :orden="orden"
+          :ahora="ahora"
           :recetas="recetas"
           :puede-cancelar="puedeCancelar"
           :puede-marcar-listo="puedeMarcarListo"
@@ -79,6 +80,9 @@ const puedeMarcarListo = computed(() => tieneRol(auth.user, ROLES_MARCAR_LISTO))
 const ordenes = ref([])
 const conectado = ref(true)
 const horaActual = ref('')
+// Reloj de las tarjetas: avanza cada segundo para que el tiempo de cada orden
+// corra aunque sus datos no cambien.
+const ahora = ref(Date.now())
 let prevIds = new Set()
 let pollTimer = null
 let clockTimer = null
@@ -112,6 +116,7 @@ function playBell() {
 }
 
 function actualizarHora() {
+  ahora.value = Date.now()
   horaActual.value = new Date().toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 

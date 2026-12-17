@@ -168,9 +168,13 @@ import { TEXTO_ASIGNA_RESPONSABLE, TEXTO_ESPERANDO_COBRO, etiquetaEstado } from 
 import { cobraAlEntregar, faltaCobro, faltaResponsable } from '@/permisos.js'
 import { formatQ } from '@/utils/moneda.js'
 import { estadoVuelto, montoVuelto, puedeEntregarVuelto } from '@/utils/entregasEfectivo.js'
+import { minutosDesde, parseUtc } from '@/utils/tiempoCocina.js'
 
 const props = defineProps({
   orden: { type: Object, required: true },
+  // Hora actual en ms, de un reloj reactivo de KitchenView (cada segundo):
+  // sin ella el tiempo transcurrido no avanza (se quedaba en 0).
+  ahora: { type: Number, required: true },
   // producto_menu_id -> componentes[] (item_id, nombre, elegible, ...), tal como
   // lo devuelve GET /api/productos-menu. Trae la receta completa, no solo lo que
   // el cliente eligió (que ya viene embebido en item.producto).
@@ -310,21 +314,13 @@ function componentesDe(item) {
   ]
 }
 
-// El backend guarda en UTC sin 'Z' — agregamos 'Z' para parsear correctamente
-function parseUtc(str) {
-  if (!str) return null
-  return new Date(str.replace(' ', 'T') + 'Z')
-}
-
 // Una orden que estuvo en espera (023) llega a Cocina al enviarse: el tiempo
 // corre desde ahí, no desde que se tomó.
 const desdeCocina = computed(() => props.orden.enviada_cocina_at || props.orden.created_at)
 
-const minutos = computed(() => {
-  const d = parseUtc(desdeCocina.value)
-  if (!d) return 0
-  return Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000))
-})
+// Depende de props.ahora: avanza solo, aunque los datos de la orden no
+// cambien (antes leía la hora del equipo, que no es reactiva, y se quedaba fijo).
+const minutos = computed(() => minutosDesde(desdeCocina.value, props.ahora))
 
 const horaFormato = computed(() => {
   const d = parseUtc(desdeCocina.value)
