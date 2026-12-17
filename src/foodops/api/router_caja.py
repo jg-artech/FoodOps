@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, or_, select
 from sqlalchemy.orm import sessionmaker
 
 from foodops.core.audit import registrar_auditoria
@@ -52,7 +52,14 @@ from foodops.db.models_caja import (
     ItemInventario,
     TransaccionPedido,
 )
-from foodops.db.models_stock import CategoriaMenu, ProductoComponente, ProductoMenu
+from foodops.db.models_stock import (
+    CategoriaMenu,
+    PedidoReabastecimiento,
+    PedidoReabastecimientoItem,
+    ProductoComponente,
+    ProductoMenu,
+    TransaccionComponente,
+)
 from foodops.domain.schemas_caja import (
     CajaDiariaCerrarRequest,
     CajaDiariaCreate,
@@ -1496,6 +1503,16 @@ def submit_inventario_cierre(
 
 
 def _calcular_consumo(session, punto_id: int, fecha: date) -> list:
+    """Consumo del día por item, solo para la API: GET /inventario/consumo y el
+    reporte del día (total_merma); ninguna pantalla lo usa, y la tabla de
+    inventario del reporte de cierre tampoco (sale de
+    _movimientos_inventario_caja). consumo_real = apertura + recibido − cierre
+    − desperdicio ya resta el desperdicio: no se combina con inv_teorico.
+    inv_teorico = apertura + recibido − consumo_teorico − desperdicio, y
+    diferencia_inventario = inv_teorico − cierre, con signo. Ojo: recibido
+    lee transacciones_pedido (recepcion_central), que nada escribe, y
+    consumo_teorico cruza las ventas por nombre; el reporte de cierre usa las
+    fuentes de Stock en Vivo."""
     day_start, day_end = _day_bounds(fecha)
 
     # Consumo real = apertura + recibido - cierre - desperdicio: solo tiene
@@ -1579,6 +1596,8 @@ def _calcular_consumo(session, punto_id: int, fecha: date) -> list:
         consumo_real = apertura + recibido - cierre - desperdicio
         consumo_teorico = teorico_map.get(item.nombre.strip().lower(), Decimal("0"))
         diferencia = abs(consumo_real - consumo_teorico)
+        inv_teorico = apertura + recibido - consumo_teorico - desperdicio
+        contado_cierre = cierre_map.get(item.id)
         resultado.append(
             {
                 "item_id": item.id,
@@ -1590,6 +1609,10 @@ def _calcular_consumo(session, punto_id: int, fecha: date) -> list:
                 "consumo_real": float(consumo_real),
                 "consumo_teorico": float(consumo_teorico),
                 "diferencia": float(diferencia),
+                "inv_teorico": float(inv_teorico),
+                "diferencia_inventario": (
+                    float(inv_teorico - contado_cierre) if contado_cierre is not None else None
+                ),
             }
         )
     return resultado
@@ -1825,6 +1848,85 @@ def _caja_cerrada_accesible(session, caja_id: int, current_user: TokenData):
     return caja, punto
 
 
+def _movimientos_inventario_caja(session, caja: CajaDiaria) -> tuple[dict, dict, dict]:
+    """Ingreso, consumo y desperdicio por item mientras la caja estuvo abierta
+    (de la apertura al cierre). Ingreso y consumo, de las mismas fuentes que
+    Stock en Vivo (router_stock): ingreso = cantidad recibida de los pedidos
+    de reabastecimiento entregados; consumo = componentes por receta de las
+    ventas (transaccion_componentes). Desperdicio = lo registrado en
+    Desperdicios con item de inventario. Se cuenta por la ventana de la caja y no
+    por el día, para que una caja cerrada otro día lo cuente todo; lo de antes
+    de la apertura ya está en el conteo de apertura. Las órdenes canceladas
+    no cuentan, como en las ventas del reporte (su receta sigue en
+    transaccion_componentes: cancelar no la toca)."""
+    desde = caja.created_at or _day_bounds(caja.fecha)[0]
+    hasta = caja.cerrada_at
+    ingreso = dict(session.execute(
+        select(PedidoReabastecimientoItem.item_inventario_id, func.sum(PedidoReabastecimientoItem.cantidad_recibida))
+        .join(PedidoReabastecimiento, PedidoReabastecimiento.id == PedidoReabastecimientoItem.pedido_id)
+        .where(
+            PedidoReabastecimiento.punto_id == caja.punto_id,
+            PedidoReabastecimiento.estado == "entregado",
+            PedidoReabastecimientoItem.cantidad_recibida.isnot(None),
+            PedidoReabastecimiento.confirmado_at >= desde,
+            PedidoReabastecimiento.confirmado_at <= hasta,
+        )
+        .group_by(PedidoReabastecimientoItem.item_inventario_id)
+    ).all())
+    consumo = dict(session.execute(
+        select(TransaccionComponente.item_inventario_id, func.sum(TransaccionComponente.cantidad))
+        .join(TransaccionVenta, TransaccionVenta.id == TransaccionComponente.transaccion_id)
+        .outerjoin(Orden, Orden.id == TransaccionVenta.orden_id)
+        .where(
+            TransaccionVenta.punto_id == caja.punto_id,
+            TransaccionComponente.created_at >= desde,
+            TransaccionComponente.created_at <= hasta,
+            or_(Orden.id.is_(None), Orden.estado != OrdenEstado.CANCELADO),
+        )
+        .group_by(TransaccionComponente.item_inventario_id)
+    ).all())
+    desperdicio = dict(session.execute(
+        select(Desperdicio.item_inventario_id, func.sum(Desperdicio.cantidad))
+        .where(
+            Desperdicio.punto_id == caja.punto_id,
+            Desperdicio.item_inventario_id.isnot(None),
+            Desperdicio.created_at >= desde,
+            Desperdicio.created_at <= hasta,
+        )
+        .group_by(Desperdicio.item_inventario_id)
+    ).all())
+    return ingreso, consumo, desperdicio
+
+
+def _fila_inventario(item: ItemInventario, cantidades: dict, ingreso: dict, consumo: dict,
+                     desperdicio: dict) -> dict:
+    """Inv. teórico = apertura + ingreso − consumo − desperdicio; diferencia =
+    teórico − cierre (positiva: falta; negativa: sobra). El desperdicio se
+    resta una sola vez: el consumo es el de la receta de las ventas, no
+    apertura − cierre. Sin apertura no hay teórico, y sin cierre no hay
+    diferencia: quedan nulos y la fila se sigue mostrando."""
+    apertura = cantidades.get("apertura")
+    cierre = cantidades.get("cierre")
+    entra = Decimal(str(ingreso.get(item.id) or 0))
+    sale = Decimal(str(consumo.get(item.id) or 0))
+    merma = Decimal(str(desperdicio.get(item.id) or 0))
+    teorico = Decimal(str(apertura)) + entra - sale - merma if apertura is not None else None
+    diferencia = teorico - Decimal(str(cierre)) if teorico is not None and cierre is not None else None
+    return {
+        "item_id": item.id,
+        "nombre": item.nombre,
+        "tipo": item.tipo,
+        "unidad": item.unidad,
+        "apertura": apertura,
+        "ingreso": _q2(entra),
+        "consumo": _q2(sale),
+        "desperdicio": _q2(merma),
+        "inv_teorico": _q2(teorico) if teorico is not None else None,
+        "cierre": cierre,
+        "diferencia": _q2(diferencia) if diferencia is not None else None,
+    }
+
+
 def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
     """Reporte completo de una caja cerrada (ver reporte_de_cierre). Lo usan
     la pantalla y la exportación a Excel."""
@@ -1889,10 +1991,13 @@ def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
             select(InventarioDetalle).where(InventarioDetalle.inventario_id == inv.id)
         ).scalars():
             cantidades.setdefault(d.item_id, {})[momento] = _q2(d.cantidad)
+    # Mismo orden que el conteo diario: una sola lista por orden_conteo
+    # (migración 022), no agrupada por tipo.
     items = session.execute(
         select(ItemInventario).where(ItemInventario.id.in_(list(cantidades)))
-        .order_by(ItemInventario.tipo, ItemInventario.orden_conteo)
+        .order_by(ItemInventario.orden_conteo, ItemInventario.id)
     ).scalars().all() if cantidades else []
+    ingreso, consumo, desperdicio = _movimientos_inventario_caja(session, caja) if items else ({}, {}, {})
 
     cancelaciones = session.execute(
         select(AuditLog).where(
@@ -1948,18 +2053,7 @@ def _armar_reporte(session, caja: CajaDiaria, punto: PuntoVenta) -> dict:
         "inventario": {
             "apertura": inventario_dict("apertura"),
             "cierre": inventario_dict("cierre"),
-            "items": [
-                {
-                    "item_id": i.id,
-                    "nombre": i.nombre,
-                    "tipo": i.tipo,
-                    "unidad": i.unidad,
-                    "apertura": cantidades[i.id].get("apertura"),
-                    "cierre": cantidades[i.id].get("cierre"),
-                }
-                for i in items
-            ],
-            "consumo": _calcular_consumo(session, caja.punto_id, caja.fecha),
+            "items": [_fila_inventario(i, cantidades[i.id], ingreso, consumo, desperdicio) for i in items],
         },
         "cancelaciones": [
             {

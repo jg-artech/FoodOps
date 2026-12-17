@@ -243,6 +243,9 @@ def test_excel_del_reporte_de_un_cierre(api, dos_tiendas):
     assert len([f for f in efectivo[1:] if f[0] and f[0] != "Total"]) == 2
     gastos = _valores(wb["Gastos"])
     assert gastos[1][0] == "Carbón" and gastos[1][4] == 20
+    assert _valores(wb["Inventario"])[0] == [
+        "Item", "Tipo", "Unidad", "Apertura", "Ingreso", "Consumo", "Desperdicio", "Inv. teórico", "Cierre",
+        "Diferencia"]
 
 
 def test_excel_del_reporte_respeta_permisos(api, dos_tiendas):

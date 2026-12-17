@@ -229,23 +229,34 @@
         :subtitulo="`Apertura: ${descripcionInventario(rep.inventario.apertura)} · Cierre: ${descripcionInventario(rep.inventario.cierre)}`"
         :resumen="`${rep.inventario.items.length} item(s)`">
         <p v-if="!rep.inventario.items.length" class="text-gray-400">No hay conteos registrados en esta caja.</p>
-        <table v-else class="w-full">
-          <thead class="text-xs text-gray-400 uppercase"><tr>
-            <th class="text-left py-1">Item</th><th class="text-right">Apertura</th><th class="text-right">Cierre</th>
-            <th class="text-right">Consumo</th><th class="text-right">Diferencia</th>
-          </tr></thead>
-          <tbody>
-            <tr v-for="i in rep.inventario.items" :key="i.item_id" class="border-t">
-              <td class="py-1">{{ i.nombre }} <span class="text-xs text-gray-400">({{ i.unidad }})</span></td>
-              <td class="text-right tabular-nums">{{ i.apertura ?? '—' }}</td>
-              <td class="text-right tabular-nums">{{ i.cierre ?? '—' }}</td>
-              <td class="text-right tabular-nums">{{ consumo[i.item_id]?.consumo_real ?? '—' }}</td>
-              <td class="text-right tabular-nums" :class="consumo[i.item_id]?.diferencia ? 'text-red-600 font-semibold' : ''">
-                {{ consumo[i.item_id]?.diferencia ?? '—' }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <template v-else>
+          <div class="overflow-x-auto">
+            <table class="w-full">
+              <thead class="text-xs text-gray-400 uppercase"><tr>
+                <th class="text-left py-1">Item</th><th class="text-right">Apertura</th><th class="text-right">Ingreso</th>
+                <th class="text-right">Consumo</th><th class="text-right">Desperdicio</th>
+                <th class="text-right">Inv. teórico</th><th class="text-right">Cierre</th>
+                <th class="text-right">Diferencia</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="i in rep.inventario.items" :key="i.item_id" class="border-t">
+                  <td class="py-1">{{ i.nombre }} <span class="text-xs text-gray-400">({{ i.unidad }})</span></td>
+                  <td class="text-right tabular-nums">{{ i.apertura ?? '—' }}</td>
+                  <td class="text-right tabular-nums">{{ i.ingreso ?? 0 }}</td>
+                  <td class="text-right tabular-nums">{{ i.consumo ?? 0 }}</td>
+                  <td class="text-right tabular-nums">{{ i.desperdicio ?? 0 }}</td>
+                  <td class="text-right tabular-nums font-semibold">{{ i.inv_teorico ?? '—' }}</td>
+                  <td class="text-right tabular-nums">{{ i.cierre ?? '—' }}</td>
+                  <td class="text-right tabular-nums" :class="claseDiferencia(i.diferencia)">{{ i.diferencia ?? '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="text-xs text-gray-400 mt-2">
+            Inv. teórico = apertura + ingreso − consumo (receta de las ventas, sin canceladas) − desperdicio.
+            Diferencia = teórico − cierre: positiva, falta; negativa, sobra.
+          </p>
+        </template>
       </SeccionPlegable>
 
       <!-- Cancelaciones -->
@@ -368,7 +379,11 @@ const filasCuadre = computed(() => {
 const porProducto = computed(() => rep.value.ventas.por_producto)
 const periodoVentas = computed(() => `del ${fechaHora(rep.value.ventas.desde)} al ${fechaHora(rep.value.ventas.hasta)}`)
 const fondos = computed(() => [...(rep.value?.cuadre.fondos_pendientes || []), ...(rep.value?.cuadre.fondos_liquidados || [])])
-const consumo = computed(() => Object.fromEntries((rep.value?.inventario.consumo || []).map((c) => [c.item_id, c])))
+// Positiva: falta producto; negativa: sobra.
+function claseDiferencia(d) {
+  if (!d) return ''
+  return d > 0 ? 'text-red-600 font-semibold' : 'text-amber-600 font-semibold'
+}
 
 function aFecha(iso) {
   if (!iso) return null

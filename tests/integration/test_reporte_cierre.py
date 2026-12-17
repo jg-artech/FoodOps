@@ -8,18 +8,27 @@ responsable ve los de su tienda; gerente general y admin, los de todas.
 """
 
 import uuid
-from datetime import date, datetime
+from io import BytesIO
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from openpyxl import load_workbook
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from foodops.db.models import AuditLog, Empresa, MetodoPago, OrdenEstado, OrdenItem
-from foodops.db.models_stock import CategoriaMenu, ProductoMenu
+from foodops.db.models import AuditLog, Empresa, MetodoPago, Orden, OrdenEstado, OrdenItem, TransaccionVenta
+from foodops.db.models_stock import (
+    CategoriaMenu,
+    PedidoReabastecimiento,
+    PedidoReabastecimientoItem,
+    ProductoMenu,
+    TransaccionComponente,
+)
 from foodops.db.models_caja import (
     ArqueoCaja,
     CajaDiaria,
+    Desperdicio,
     Gasto,
     InventarioDetalle,
     InventarioDiario,
@@ -30,6 +39,7 @@ from tests.integration.test_entregas_efectivo import (
     HOY,
     RELOJ_HOY,
     VENTA_AYER,
+    VENTA_HOY,
     URL_VUELTOS,
     _auth,
     _crear_tienda,
@@ -272,11 +282,170 @@ def test_reporte_de_cierre_trae_todas_las_secciones(api, S, tienda):
     assert inv["apertura"]["completado"] and inv["cierre"]["completado"]
     (item,) = [i for i in inv["items"] if i["item_id"] == d["item"]]
     assert (item["apertura"], item["cierre"]) == (10.0, 4.0)
-    assert isinstance(inv["consumo"], list)
+    assert (item["ingreso"], item["consumo"], item["desperdicio"], item["inv_teorico"], item["diferencia"]) == (
+        0.0, 0.0, 0.0, 10.0, 6.0)
 
     (cancelada,) = rep["cancelaciones"]
     assert cancelada["numero_orden"] == "ORD-X-1" and cancelada["motivo"] == "Cliente se fue"
     assert cancelada["origen"] == "ordenes" and cancelada["cancelada_por"]
+
+
+def test_inventario_del_reporte_va_en_el_orden_del_conteo(api, S, tienda):
+    """Una sola lista por orden_conteo, como el Inventario Diario (migración
+    022): antes se agrupaba por tipo en orden alfabético (desechable, insumo,
+    vendible), distinto del conteo."""
+    t = tienda
+    _inventario_cierre(S, t, t["caja"])
+    s = S()
+    marca = uuid.uuid4().hex[:6]
+    base = 9_000_000 + int(marca, 16) % 100_000 * 10
+    items = [
+        ItemInventario(nombre=f"Pollo orden {marca}", tipo="vendible", unidad="unidad", orden_conteo=base),
+        ItemInventario(nombre=f"Caja orden {marca}", tipo="desechable", unidad="unidad", orden_conteo=base + 1),
+        ItemInventario(nombre=f"Arroz orden {marca}", tipo="insumo", unidad="lb", orden_conteo=base + 2),
+    ]
+    s.add_all(items)
+    s.flush()
+    cierre = s.execute(select(InventarioDiario).where(
+        InventarioDiario.caja_id == t["caja"], InventarioDiario.momento == "cierre")).scalar_one()
+    for item in items:
+        s.add(InventarioDetalle(inventario_id=cierre.id, item_id=item.id, cantidad=2))
+    s.commit()
+    ids = [i.id for i in items]
+    s.close()
+    _cerrar(api, t)
+
+    rep = api.get(_url_reporte(t["caja"]), headers=_auth(t["resp"])).json()
+    assert [i["item_id"] for i in rep["inventario"]["items"] if i["item_id"] in ids] == ids
+
+
+def test_inventario_del_reporte_calcula_teorico_y_diferencia(api, S, tienda):
+    """Inv. teórico = apertura + ingreso − consumo − desperdicio; diferencia =
+    teórico − cierre. Ingreso y consumo vienen de las mismas fuentes que Stock
+    en Vivo (pedidos de reabastecimiento entregados y receta de las ventas);
+    los tres se cuentan mientras la caja estuvo abierta, sin órdenes
+    canceladas."""
+    t = tienda
+    _inventario_cierre(S, t, t["caja"])
+    ahora = datetime.utcnow()
+    s = S()
+    s.get(CajaDiaria, t["caja"]).created_at = ahora - timedelta(hours=2)
+    marca = uuid.uuid4().hex[:6]
+    pollo, vaso, salsa, plato = (
+        ItemInventario(nombre=f"{n} {marca}", tipo=tipo, unidad="unidad", orden_conteo=k)
+        for k, (n, tipo) in enumerate(
+            [("Pollo RT", "vendible"), ("Vaso RT", "desechable"), ("Salsa RT", "insumo"), ("Plato RT", "desechable")],
+            start=1)
+    )
+    s.add_all([pollo, vaso, salsa, plato])
+    s.flush()
+    apertura = InventarioDiario(caja_id=t["caja"], punto_id=t["punto"], fecha=HOY, momento="apertura",
+                                registrado_por=t["resp"]["user_id"], completado=True)
+    s.add(apertura)
+    s.flush()
+    cierre = s.execute(select(InventarioDiario).where(
+        InventarioDiario.caja_id == t["caja"], InventarioDiario.momento == "cierre")).scalar_one()
+    # Pollo: 10 al abrir, entran 5, se venden 3, se bota 1 y se cuentan 10.
+    # Vaso: 8 al abrir, se cuenta solo al abrir (sin cierre). Salsa: solo al cerrar.
+    for item, cant in ((pollo, 10), (vaso, 8), (plato, 4)):
+        s.add(InventarioDetalle(inventario_id=apertura.id, item_id=item.id, cantidad=cant))
+    for item, cant in ((pollo, 10), (salsa, 6), (plato, 3)):
+        s.add(InventarioDetalle(inventario_id=cierre.id, item_id=item.id, cantidad=cant))
+
+    pedido = PedidoReabastecimiento(punto_id=t["punto"], tipo="solicitud_central", estado="entregado",
+                                    creado_por=t["resp"]["user_id"], confirmado_at=ahora - timedelta(hours=1))
+    viejo = PedidoReabastecimiento(punto_id=t["punto"], tipo="solicitud_central", estado="entregado",
+                                   creado_por=t["resp"]["user_id"], confirmado_at=ahora - timedelta(hours=3))
+    s.add_all([pedido, viejo])
+    s.flush()
+    s.add(PedidoReabastecimientoItem(pedido_id=pedido.id, item_inventario_id=pollo.id,
+                                     cantidad_solicitada=5, cantidad_recibida=5))
+    # Antes de abrir la caja: ya está en el conteo de apertura.
+    s.add(PedidoReabastecimientoItem(pedido_id=viejo.id, item_inventario_id=pollo.id,
+                                     cantidad_solicitada=7, cantidad_recibida=7))
+    for cant, cuando in ((1, ahora - timedelta(minutes=20)), (4, ahora - timedelta(hours=3))):
+        s.add(Desperdicio(punto_id=t["punto"], item_inventario_id=pollo.id, cantidad=cant, unidad="unidad",
+                          registrado_por=t["resp"]["user_id"], created_at=cuando))
+    # Sin item de inventario: no cuenta.
+    s.add(Desperdicio(punto_id=t["punto"], producto_id=1, cantidad=9, unidad="unidad",
+                      registrado_por=t["resp"]["user_id"], created_at=ahora - timedelta(minutes=20)))
+    s.commit()
+    ids = {"pollo": pollo.id, "vaso": vaso.id, "salsa": salsa.id, "plato": plato.id}
+    s.close()
+
+    vendida = _orden(S, t, t["vendedor"], 50, cobro="cobrada", metodo=MetodoPago.TARJETA)
+    cancelada = _orden(S, t, t["vendedor"], 50, cobro="cobrada", metodo=MetodoPago.TARJETA)
+    s = S()
+    s.get(Orden, cancelada).estado = OrdenEstado.CANCELADO
+    for oid, cant in ((vendida, 3), (cancelada, 2)):
+        tv = s.execute(select(TransaccionVenta).where(TransaccionVenta.orden_id == oid)).scalar_one()
+        s.add(TransaccionComponente(transaccion_id=tv.id, item_inventario_id=ids["pollo"], cantidad=cant,
+                                    tipo_origen="fijo", created_at=ahora - timedelta(minutes=30)))
+    tv = s.execute(select(TransaccionVenta).where(TransaccionVenta.orden_id == vendida)).scalar_one()
+    s.add(TransaccionComponente(transaccion_id=tv.id, item_inventario_id=ids["vaso"], cantidad=2,
+                                tipo_origen="fijo", created_at=ahora - timedelta(minutes=30)))
+    s.commit()
+    s.close()
+    _cerrar(api, t)
+
+    rep = api.get(_url_reporte(t["caja"]), headers=_auth(t["resp"])).json()
+    filas = {i["item_id"]: i for i in rep["inventario"]["items"]}
+    campos = ("apertura", "ingreso", "consumo", "desperdicio", "inv_teorico", "cierre", "diferencia")
+    # Pollo: 10 + 5 − 3 − 1 = 11 teórico; contados 10: falta 1. El pedido y el
+    # desperdicio de antes de abrir la caja y la orden cancelada no cuentan.
+    assert tuple(filas[ids["pollo"]][c] for c in campos) == (10.0, 5.0, 3.0, 1.0, 11.0, 10.0, 1.0)
+    # Vaso sin conteo de cierre: teórico sí, diferencia no; la fila sigue.
+    assert tuple(filas[ids["vaso"]][c] for c in campos) == (8.0, 0.0, 2.0, 0.0, 6.0, None, None)
+    # Salsa sin conteo de apertura: sin teórico ni diferencia.
+    assert tuple(filas[ids["salsa"]][c] for c in campos) == (None, 0.0, 0.0, 0.0, None, 6.0, None)
+    # Plato: 4 teórico, 3 contados: falta 1.
+    assert tuple(filas[ids["plato"]][c] for c in campos) == (4.0, 0.0, 0.0, 0.0, 4.0, 3.0, 1.0)
+
+    # El Excel lleva las mismas columnas y valores.
+    r = api.get(f"{_url_reporte(t['caja'])}/excel", headers=_auth(t["resp"]))
+    assert r.status_code == 200, r.text
+    hoja = load_workbook(BytesIO(r.content))["Inventario"]
+    (fila,) = [f for f in hoja.iter_rows(values_only=True) if f[0] == f"Pollo RT {marca}"]
+    assert list(fila[3:]) == [10, 5, 3, 1, 11, 10, 1]
+
+
+def test_consumo_del_dia_expone_desperdicio_e_inv_teorico(api, S, tienda):
+    """GET /inventario/consumo (solo API): inv_teorico = apertura + recibido −
+    consumo_teorico − desperdicio y diferencia_inventario = inv_teorico −
+    cierre, con signo; nula sin conteo de cierre. consumo_real sigue igual
+    (ya resta el desperdicio)."""
+    t = tienda
+    marca = uuid.uuid4().hex[:6]
+    s = S()
+    contado = ItemInventario(nombre=f"Costilla CD {marca}", tipo="vendible", unidad="lb", orden_conteo=1)
+    sin_cierre = ItemInventario(nombre=f"Pepsi CD {marca}", tipo="vendible", unidad="unidad", orden_conteo=2)
+    s.add_all([contado, sin_cierre])
+    s.flush()
+    apertura = InventarioDiario(caja_id=t["caja"], punto_id=t["punto"], fecha=HOY, momento="apertura",
+                                registrado_por=t["resp"]["user_id"], completado=True)
+    cierre = InventarioDiario(caja_id=t["caja"], punto_id=t["punto"], fecha=HOY, momento="cierre",
+                              registrado_por=t["resp"]["user_id"], completado=True)
+    s.add_all([apertura, cierre])
+    s.flush()
+    s.add(InventarioDetalle(inventario_id=apertura.id, item_id=contado.id, cantidad=10))
+    s.add(InventarioDetalle(inventario_id=apertura.id, item_id=sin_cierre.id, cantidad=5))
+    s.add(InventarioDetalle(inventario_id=cierre.id, item_id=contado.id, cantidad=6))
+    s.add(Desperdicio(punto_id=t["punto"], item_inventario_id=contado.id, cantidad=1, unidad="lb",
+                      registrado_por=t["resp"]["user_id"], created_at=VENTA_HOY))
+    s.add(TransaccionVenta(punto_id=t["punto"], precio_venta=100, metodo_pago="tarjeta", estado="completada",
+                           created_at=VENTA_HOY, items_json=[{"nombre": contado.nombre, "cantidad": 2}]))
+    s.commit()
+    ids = (contado.id, sin_cierre.id)
+    s.close()
+
+    r = api.get("/api/inventario/consumo", params={"fecha": HOY.isoformat(), "punto_id": t["punto"]},
+                headers=_auth(t["resp"]))
+    assert r.status_code == 200, r.text
+    filas = {c["item_id"]: c for c in r.json()["items"]}
+    c = filas[ids[0]]
+    assert (c["desperdicio"], c["consumo_teorico"], c["consumo_real"]) == (1.0, 2.0, 3.0)
+    assert (c["inv_teorico"], c["diferencia_inventario"]) == (7.0, 1.0)
+    assert (filas[ids[1]]["inv_teorico"], filas[ids[1]]["diferencia_inventario"]) == (5.0, None)
 
 
 def test_reporte_usa_la_foto_fija_aunque_cambien_los_datos(api, S, tienda):

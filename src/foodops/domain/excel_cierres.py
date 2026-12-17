@@ -210,15 +210,17 @@ def libro_reporte_cierre(rep: dict) -> bytes:
     h.anchos(22, 14, 14, 14, 18, 18)
 
     # Inventario
+    # Mismas columnas que la pantalla: Inv. teórico = apertura + ingreso −
+    # consumo − desperdicio; diferencia = teórico − cierre (positiva: falta).
     inv = rep["inventario"]
-    consumo = {c["item_id"]: c for c in inv.get("consumo") or []}
     h = _Hoja(wb.create_sheet("Inventario"))
-    h.encabezado("Item", "Tipo", "Unidad", "Apertura", "Cierre", "Consumo real", "Consumo teórico", "Diferencia")
+    h.encabezado("Item", "Tipo", "Unidad", "Apertura", "Ingreso", "Consumo", "Desperdicio", "Inv. teórico",
+                 "Cierre", "Diferencia")
     for i in inv["items"]:
-        c = consumo.get(i["item_id"], {})
-        h.renglon(i["nombre"], i.get("tipo"), i.get("unidad"), i.get("apertura"), i.get("cierre"),
-                  c.get("consumo_real"), c.get("consumo_teorico"), c.get("diferencia"))
-    h.anchos(30, 12, 10, 10, 10, 14, 16, 12)
+        h.renglon(i["nombre"], i.get("tipo"), i.get("unidad"), i.get("apertura"), i.get("ingreso"),
+                  i.get("consumo"), i.get("desperdicio"), i.get("inv_teorico"), i.get("cierre"),
+                  i.get("diferencia"))
+    h.anchos(30, 12, 10, 10, 10, 10, 12, 12, 10, 12)
 
     # Cancelaciones
     h = _Hoja(wb.create_sheet("Cancelaciones"))
