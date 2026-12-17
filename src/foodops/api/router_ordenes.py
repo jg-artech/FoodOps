@@ -61,6 +61,7 @@ from foodops.db.models import (
     TipoVenta,
     Usuario,
 )
+from foodops.db.models_caja import ENTREGA_PENDIENTE, EntregaEfectivo, EntregaOrden
 from foodops.db.models_stock import ProductoComponente, ProductoMenu, TransaccionComponente
 from foodops.domain import autorizacion_cargo
 from foodops.api.router_auth import verificar_password_con_bloqueo
@@ -1204,12 +1205,44 @@ _ORIGEN_COCINA = "cocina"
 _ORIGEN_POS = "pos"
 
 
+def _exigir_fuera_de_entrega_pendiente(session, orden: Orden) -> None:
+    """Una orden dentro de una entrega de efectivo pendiente no se cancela
+    (409, 2026-12-16): la entrega quedaba atorada con una orden cancelada, no
+    se podía confirmar y bloqueaba el cierre sin que nadie lo supiera (orden
+    #182011 de Centro, entrega 677). Primero un cajero rechaza la entrega (el
+    dinero vuelve al vendedor) y después se cancela; el vendedor entrega de
+    nuevo lo demás. No se saca la orden de la entrega por su cuenta: el monto
+    declarado dejaría de cuadrar con el dinero que el cajero tiene."""
+    fila = session.execute(
+        select(EntregaEfectivo, Usuario)
+        .join(EntregaOrden, EntregaOrden.entrega_id == EntregaEfectivo.id)
+        .outerjoin(Usuario, Usuario.id == EntregaEfectivo.vendedor_id)
+        .where(
+            EntregaOrden.orden_id == orden.id,
+            EntregaOrden.activa.is_(True),
+            EntregaEfectivo.estado == ENTREGA_PENDIENTE,
+        )
+    ).first()
+    if fila is None:
+        return
+    entrega, vendedor = fila
+    nombre = (vendedor.nombre_completo or vendedor.username) if vendedor else "el vendedor"
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"La orden está en una entrega de efectivo pendiente de {nombre} "
+            f"(Q{entrega.monto_declarado:,.2f}). Primero un cajero rechaza esa entrega en Caja o "
+            "Cobros (no puede ser quien la entregó); después cancela la orden."
+        ),
+    )
+
+
 def _cancelar_orden(orden_id: int, body, current_user: TokenData, *, origen: str) -> dict:
     """Cancelación con motivo y contraseña personal de quien cancela (el rol
     lo exige la dependencia del endpoint). Orden de validaciones: motivo y
     cuerpo (422) -> orden existe (404) -> tienda (403) -> ya cancelada (409)
-    -> cobrada, solo en cocina (409) -> bloqueo o contraseña (401, mismo
-    mensaje) -> cancelar.
+    -> cobrada, solo en cocina (409) -> en una entrega de efectivo pendiente
+    (409) -> bloqueo o contraseña (401, mismo mensaje) -> cancelar.
 
     Una orden cancelada no se reactiva por aquí (no hay endpoint para eso).
     La contraseña nunca se guarda: ni en auditoría, ni en logs, ni en los
@@ -1223,7 +1256,9 @@ def _cancelar_orden(orden_id: int, body, current_user: TokenData, *, origen: str
 
     session = Session()
     try:
-        orden = session.get(Orden, orden_id)
+        # FOR UPDATE: registrar una entrega también bloquea sus órdenes, así
+        # que una orden no entra a una entrega mientras se cancela.
+        orden = session.get(Orden, orden_id, with_for_update=True)
         if not orden:
             raise HTTPException(status_code=404, detail="Orden no encontrada")
         exigir_acceso_a_punto(current_user, orden.punto_id)
@@ -1238,6 +1273,7 @@ def _cancelar_orden(orden_id: int, body, current_user: TokenData, *, origen: str
                     "cancélala desde Órdenes (POS) con el motivo"
                 ),
             )
+        _exigir_fuera_de_entrega_pendiente(session, orden)
 
         usuario = session.get(Usuario, current_user.user_id)
         resultado = (

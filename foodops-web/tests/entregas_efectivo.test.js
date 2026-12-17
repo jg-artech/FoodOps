@@ -8,7 +8,7 @@ import {
   ROLES_CAJA, ROLES_CONFIRMAR_COBRO, ROLES_MARCAR_VUELTO_ENTREGADO, ROLES_SIN_COBRO_EFECTIVO, tieneRol,
 } from '../src/permisos.js'
 import {
-  agruparPorVendedor, entregasPropias, estadoVuelto, filaPropia, hayDiferencia, montoVuelto, numeroCorto,
+  agruparPorVendedor, conOrdenCancelada, entregasPropias, estadoVuelto, filaPropia, hayDiferencia, montoVuelto, numeroCorto,
   puedeEntregarVuelto, rechazosPorAtender, sumaRecibido, sumaVuelto,
 } from '../src/utils/entregasEfectivo.js'
 
@@ -161,4 +161,16 @@ test('el total con centavos no arrastra decimales', () => {
     { id: 2, vendedor_id: 1, created_at: 'b', monto_declarado: '0.20', ordenes: [] },
   ])
   assert.equal(g.total, 0.3)
+})
+
+test('una entrega con una orden cancelada se marca para rechazarla', () => {
+  const sana = { id: 1, vendedor_id: 6, monto_declarado: 50, created_at: '2026-12-16T18:00:00', ordenes: [{ id: 1, estado: 'listo', recibido: 50 }] }
+  // Como la 677 de Centro: la orden se canceló con la entrega pendiente.
+  const atorada = { id: 677, vendedor_id: 6, monto_declarado: 100, created_at: '2026-12-16T18:40:04', ordenes: [{ id: 1032, estado: 'cancelado', recibido: 100 }] }
+  assert.equal(conOrdenCancelada(atorada), true)
+  assert.equal(conOrdenCancelada(sana), false)
+  assert.equal(conOrdenCancelada({}), false)
+  const [g] = agruparPorVendedor([sana, atorada])
+  assert.equal(g.conCancelada, true)
+  assert.equal(agruparPorVendedor([sana])[0].conCancelada, false)
 })

@@ -355,6 +355,58 @@ def test_confirmar_con_una_orden_cancelada_da_409(api, S, tienda):
     assert _leer(S, EntregaEfectivo, eid).estado == "pendiente"
 
 
+def _cancelar(api, quien, orden_id, ruta="cancelar"):
+    return api.post(f"/api/ordenes/{orden_id}/{ruta}",
+                    json={"motivo": "El cliente ya no la quiere", "password": "x"}, headers=_auth(quien))
+
+
+def test_no_se_cancela_una_orden_en_una_entrega_pendiente(api, S, tienda):
+    """Caso de Centro (2026-12-16): la orden #182011 se canceló estando en la
+    entrega 677, que quedó sin poder confirmarse y bloqueó el cierre."""
+    t = tienda
+    a, b = _caso_q200(S, t)
+    eid = _entregar(api, t["vendedor"], [a, b], 200).json()["id"]
+    for ruta in ("cancelar", "cancelar-cocina"):
+        r = _cancelar(api, t["resp"], a, ruta)
+        assert r.status_code == 409, r.text
+        assert "entrega de efectivo pendiente" in r.json()["detail"]
+        assert "rechaza esa entrega" in r.json()["detail"]
+    assert _leer(S, Orden, a).estado == OrdenEstado.PENDIENTE
+    # No gastó un intento de contraseña.
+    assert _leer(S, Usuario, t["resp"]["user_id"]).intentos_fallidos in (0, None)
+
+    # Rechazada la entrega, sí se cancela; el vendedor entrega de nuevo lo demás.
+    r = _resolver(api, t["resp"], eid, accion="rechazar", observacion="Se cancela la orden del cliente")
+    assert r.status_code == 200, r.text
+    r = _cancelar(api, t["resp"], a)
+    assert r.status_code == 200, r.text
+    assert _leer(S, Orden, a).estado == OrdenEstado.CANCELADO
+    r = _entregar(api, t["vendedor"], [b], 100)
+    assert r.status_code == 200, r.text
+    assert _resolver(api, t["resp"], r.json()["id"]).status_code == 200
+
+
+def test_entrega_con_una_orden_ya_cancelada_se_ve_y_se_rechaza(api, S, tienda):
+    """Las entregas que quedaron con una orden cancelada antes de esta regla
+    (como la 677) traen el estado de cada orden para que Caja lo muestre, y
+    se resuelven rechazándolas."""
+    t = tienda
+    oid = _orden(S, t, t["vendedor"], 100, recibido=100, vuelto=0)
+    eid = _entregar(api, t["vendedor"], [oid], 100).json()["id"]
+    s = S()
+    s.get(Orden, oid).estado = OrdenEstado.CANCELADO
+    s.commit()
+    s.close()
+    r = api.get(URL, params={"estado": "pendiente"}, headers=_auth(t["resp"]))
+    [e] = [x for x in r.json()["entregas"] if x["id"] == eid]
+    assert [o["estado"] for o in e["ordenes"]] == ["cancelado"]
+    assert _resolver(api, t["resp"], eid).status_code == 409
+    r = _resolver(api, t["resp"], eid, accion="rechazar", observacion="Orden de prueba cancelada")
+    assert r.status_code == 200, r.text
+    codigos = {b["codigo"] for b in _bloqueos(api, t["resp"]).json()["bloqueos"]}
+    assert "ENTREGAS_PENDIENTES" not in codigos
+
+
 def test_rechazo_sin_observacion_da_422(api, S, tienda):
     oid = _orden(S, tienda, tienda["vendedor"], 50, recibido=50, vuelto=0)
     eid = _entregar(api, tienda["vendedor"], [oid], 50).json()["id"]

@@ -40,16 +40,26 @@
             </div>
             <ul>
               <li v-for="o in e.ordenes" :key="o.id" class="flex justify-between gap-2 py-1 tabular-nums">
-                <span class="truncate text-gray-600">{{ numeroCorto(o.numero_orden) }} · {{ o.cliente_nombre || 'Sin nombre' }}</span>
+                <span class="truncate" :class="o.estado === 'cancelado' ? 'text-red-600' : 'text-gray-600'">
+                  {{ numeroCorto(o.numero_orden) }} · {{ o.cliente_nombre || 'Sin nombre' }}
+                  <span v-if="o.estado === 'cancelado'" class="font-bold">· CANCELADA</span>
+                </span>
                 <span class="shrink-0 text-gray-700">
                   recibió {{ formatQ(o.recibido) }}<template v-if="o.vuelto > 0"> · vuelto {{ formatQ(o.vuelto) }}</template>
                 </span>
               </li>
             </ul>
+            <!-- No se confirma: el cajero la rechaza y el vendedor entrega de
+                 nuevo lo demás. Si es del propio cajero, la rechaza otro. -->
+            <p v-if="conOrdenCancelada(e)" class="text-red-700 font-semibold pb-1">
+              Tiene una orden cancelada: no se puede confirmar.
+              {{ e.vendedor_id === miId ? 'Pide a otro responsable que la rechace' : 'Recházala' }}
+              y que {{ e.vendedor_id === miId ? 'entregues' : 'el vendedor entregue' }} de nuevo lo demás.
+            </p>
           </div>
           <template v-if="g.vendedor_id !== miId">
             <div v-if="g.entregas.length === 1" class="flex gap-2 mt-2">
-              <button @click="confirmar(g.entregas[0])" :disabled="!!ocupado"
+              <button v-if="!g.conCancelada" @click="confirmar(g.entregas[0])" :disabled="!!ocupado"
                 class="flex-1 bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
                 Confirmar
               </button>
@@ -58,6 +68,9 @@
                 Rechazar
               </button>
             </div>
+            <p v-else-if="g.conCancelada" class="mt-2 text-xs text-red-700 font-semibold">
+              Rechaza primero la entrega con la orden cancelada; después confirma las demás.
+            </p>
             <button v-else @click="confirmarGrupo(g)" :disabled="!!ocupado"
               class="mt-2 w-full bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-3 py-2 rounded-lg disabled:opacity-50">
               {{ ocupado === `g${g.vendedor_id}` ? 'Confirmando…' : `Confirmar todo (${formatQ(g.total)})` }}
@@ -205,7 +218,7 @@ import api from '@/services/api'
 import { useAuthStore } from '@/store/index'
 import { formatQ } from '@/utils/moneda.js'
 import {
-  agruparPorVendedor, claseEstado, etiquetaEstado, hayDiferencia, hora, numeroCorto, sumaVuelto,
+  agruparPorVendedor, claseEstado, conOrdenCancelada, etiquetaEstado, hayDiferencia, hora, numeroCorto, sumaVuelto,
 } from '@/utils/entregasEfectivo.js'
 
 const props = defineProps({

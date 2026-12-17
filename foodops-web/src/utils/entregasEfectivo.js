@@ -98,6 +98,14 @@ export function rechazosPorAtender(entregas, ordenesPorEntregar) {
     && (e.ordenes || []).some((o) => pendientes.has(o.id)))
 }
 
+// Una entrega con una orden cancelada no se confirma (409): se rechaza y el
+// vendedor entrega de nuevo lo demás. Desde el 2026-12-16 ya no se cancela
+// una orden dentro de una entrega pendiente, pero quedan las de antes (la
+// 677 de Centro).
+export function conOrdenCancelada(entrega) {
+  return (entrega?.ordenes || []).some((o) => o.estado === 'cancelado')
+}
+
 // Entregas pendientes agrupadas por vendedor (pedido de Centro, 2026-12-14):
 // el vendedor suele entregar cada venta por separado y el cajero recibe el
 // dinero junto; así ve el total que debe contar. Los grupos quedan en el
@@ -124,6 +132,7 @@ export function agruparPorVendedor(entregas) {
       ordenes,
       total: Math.round(lista.reduce((s, e) => s + Number(e.monto_declarado || 0), 0) * 100) / 100,
       vuelto: sumaVuelto(ordenes),
+      conCancelada: lista.some(conOrdenCancelada),
     }
   })
 }
