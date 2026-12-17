@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import create_engine, func, or_, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from foodops.core.audit import registrar_auditoria
@@ -52,14 +52,7 @@ from foodops.db.models_caja import (
     ItemInventario,
     TransaccionPedido,
 )
-from foodops.db.models_stock import (
-    CategoriaMenu,
-    PedidoReabastecimiento,
-    PedidoReabastecimientoItem,
-    ProductoComponente,
-    ProductoMenu,
-    TransaccionComponente,
-)
+from foodops.db.models_stock import CategoriaMenu, ProductoComponente, ProductoMenu
 from foodops.domain.schemas_caja import (
     CajaDiariaCerrarRequest,
     CajaDiariaCreate,
@@ -75,6 +68,7 @@ from foodops.domain.schemas_caja import (
     TransaccionPedidoCreate,
 )
 from foodops.domain.excel_cierres import libro_historial, libro_reporte_cierre
+from foodops.domain import inventario_caja
 from foodops.utils.timeutils import hoy_local, local_day_bounds
 
 logger = logging.getLogger(__name__)
@@ -1849,53 +1843,10 @@ def _caja_cerrada_accesible(session, caja_id: int, current_user: TokenData):
 
 
 def _movimientos_inventario_caja(session, caja: CajaDiaria) -> tuple[dict, dict, dict]:
-    """Ingreso, consumo y desperdicio por item mientras la caja estuvo abierta
-    (de la apertura al cierre). Ingreso y consumo, de las mismas fuentes que
-    Stock en Vivo (router_stock): ingreso = cantidad recibida de los pedidos
-    de reabastecimiento entregados; consumo = componentes por receta de las
-    ventas (transaccion_componentes). Desperdicio = lo registrado en
-    Desperdicios con item de inventario. Se cuenta por la ventana de la caja y no
-    por el día, para que una caja cerrada otro día lo cuente todo; lo de antes
-    de la apertura ya está en el conteo de apertura. Las órdenes canceladas
-    no cuentan, como en las ventas del reporte (su receta sigue en
-    transaccion_componentes: cancelar no la toca)."""
+    """Ingreso, consumo y desperdicio por item de la apertura al cierre de la
+    caja, con el mismo cálculo que Stock en Vivo (domain/inventario_caja.py)."""
     desde = caja.created_at or _day_bounds(caja.fecha)[0]
-    hasta = caja.cerrada_at
-    ingreso = dict(session.execute(
-        select(PedidoReabastecimientoItem.item_inventario_id, func.sum(PedidoReabastecimientoItem.cantidad_recibida))
-        .join(PedidoReabastecimiento, PedidoReabastecimiento.id == PedidoReabastecimientoItem.pedido_id)
-        .where(
-            PedidoReabastecimiento.punto_id == caja.punto_id,
-            PedidoReabastecimiento.estado == "entregado",
-            PedidoReabastecimientoItem.cantidad_recibida.isnot(None),
-            PedidoReabastecimiento.confirmado_at >= desde,
-            PedidoReabastecimiento.confirmado_at <= hasta,
-        )
-        .group_by(PedidoReabastecimientoItem.item_inventario_id)
-    ).all())
-    consumo = dict(session.execute(
-        select(TransaccionComponente.item_inventario_id, func.sum(TransaccionComponente.cantidad))
-        .join(TransaccionVenta, TransaccionVenta.id == TransaccionComponente.transaccion_id)
-        .outerjoin(Orden, Orden.id == TransaccionVenta.orden_id)
-        .where(
-            TransaccionVenta.punto_id == caja.punto_id,
-            TransaccionComponente.created_at >= desde,
-            TransaccionComponente.created_at <= hasta,
-            or_(Orden.id.is_(None), Orden.estado != OrdenEstado.CANCELADO),
-        )
-        .group_by(TransaccionComponente.item_inventario_id)
-    ).all())
-    desperdicio = dict(session.execute(
-        select(Desperdicio.item_inventario_id, func.sum(Desperdicio.cantidad))
-        .where(
-            Desperdicio.punto_id == caja.punto_id,
-            Desperdicio.item_inventario_id.isnot(None),
-            Desperdicio.created_at >= desde,
-            Desperdicio.created_at <= hasta,
-        )
-        .group_by(Desperdicio.item_inventario_id)
-    ).all())
-    return ingreso, consumo, desperdicio
+    return inventario_caja.movimientos_inventario(session, caja.punto_id, desde, caja.cerrada_at)
 
 
 def _fila_inventario(item: ItemInventario, cantidades: dict, ingreso: dict, consumo: dict,
@@ -1907,11 +1858,11 @@ def _fila_inventario(item: ItemInventario, cantidades: dict, ingreso: dict, cons
     diferencia: quedan nulos y la fila se sigue mostrando."""
     apertura = cantidades.get("apertura")
     cierre = cantidades.get("cierre")
-    entra = Decimal(str(ingreso.get(item.id) or 0))
-    sale = Decimal(str(consumo.get(item.id) or 0))
-    merma = Decimal(str(desperdicio.get(item.id) or 0))
-    teorico = Decimal(str(apertura)) + entra - sale - merma if apertura is not None else None
-    diferencia = teorico - Decimal(str(cierre)) if teorico is not None and cierre is not None else None
+    entra = ingreso.get(item.id, Decimal("0"))
+    sale = consumo.get(item.id, Decimal("0"))
+    merma = desperdicio.get(item.id, Decimal("0"))
+    teorico = inventario_caja.inv_teorico(apertura, entra, sale, merma)
+    dif = inventario_caja.diferencia(teorico, cierre)
     return {
         "item_id": item.id,
         "nombre": item.nombre,
@@ -1923,7 +1874,7 @@ def _fila_inventario(item: ItemInventario, cantidades: dict, ingreso: dict, cons
         "desperdicio": _q2(merma),
         "inv_teorico": _q2(teorico) if teorico is not None else None,
         "cierre": cierre,
-        "diferencia": _q2(diferencia) if diferencia is not None else None,
+        "diferencia": _q2(dif) if dif is not None else None,
     }
 
 

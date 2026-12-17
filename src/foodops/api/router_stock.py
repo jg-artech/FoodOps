@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, or_, select
 from sqlalchemy.orm import sessionmaker
 
 from foodops.core.audit import registrar_auditoria
@@ -18,8 +18,8 @@ from foodops.core.auth import (
     resolver_punto_id,
 )
 from foodops.core.config import settings
-from foodops.db.models import TransaccionVenta
-from foodops.db.models_caja import InventarioDetalle, InventarioDiario, ItemInventario
+from foodops.db.models import Orden, OrdenEstado, TransaccionVenta
+from foodops.db.models_caja import CajaDiaria, InventarioDetalle, InventarioDiario, ItemInventario
 from foodops.db.models_stock import (
     PedidoReabastecimiento,
     PedidoReabastecimientoItem,
@@ -27,6 +27,8 @@ from foodops.db.models_stock import (
     ProductoMenu,
     TransaccionComponente,
 )
+from foodops.api.router_caja import _caja_en_curso
+from foodops.domain import inventario_caja, reabastecimiento
 from foodops.domain.schemas_stock import PedidoReabastecimientoCreate, RecibirPedidoRequest
 from foodops.utils.timeutils import hoy_local, local_day_bounds
 
@@ -64,27 +66,44 @@ def _resolve_punto_id(
         session.close()
 
 
-def _detalle_map(session, punto_id: int, fecha: date, momento: str) -> dict:
+def _conteo_caja(session, caja_id: int, momento: str) -> dict:
     rows = session.execute(
         select(InventarioDetalle)
         .join(InventarioDiario, InventarioDiario.id == InventarioDetalle.inventario_id)
-        .where(
-            InventarioDiario.punto_id == punto_id,
-            InventarioDiario.fecha == fecha,
-            InventarioDiario.momento == momento,
-        )
+        .where(InventarioDiario.caja_id == caja_id, InventarioDiario.momento == momento)
     ).scalars().all()
     return {d.item_id: Decimal(str(d.cantidad)) for d in rows}
 
 
+def _caja_de_stock(session, punto_id: int) -> Optional[CajaDiaria]:
+    """La caja en curso (la abierta, aunque sea de ayer, o la de hoy ya
+    cerrada) y, si no hay, la última de la tienda: antes de abrir, lo último
+    que se sabe del inventario es lo de la caja anterior."""
+    caja = _caja_en_curso(session, punto_id)
+    if caja is not None:
+        return caja
+    return session.execute(
+        select(CajaDiaria).where(CajaDiaria.punto_id == punto_id)
+        .order_by(CajaDiaria.fecha.desc(), CajaDiaria.id.desc())
+    ).scalars().first()
+
+
+# Las órdenes canceladas no consumen: cancelar no borra su receta de
+# transaccion_componentes (mismo criterio que domain/inventario_caja.py).
+_sin_canceladas = or_(Orden.id.is_(None), Orden.estado != OrdenEstado.CANCELADO)
+
+
 def _consumo_teorico_exacto(session, punto_id: int, fecha: date) -> dict:
-    """SUM(transaccion_componentes.cantidad) del día, exacto por receta (no estimado)."""
+    """SUM(transaccion_componentes.cantidad) del día, exacto por receta (no
+    estimado), sin órdenes canceladas."""
     day_start, day_end = _day_bounds(fecha)
     rows = session.execute(
         select(TransaccionComponente.item_inventario_id, func.sum(TransaccionComponente.cantidad))
         .join(TransaccionVenta, TransaccionVenta.id == TransaccionComponente.transaccion_id)
+        .outerjoin(Orden, Orden.id == TransaccionVenta.orden_id)
         .where(
             TransaccionVenta.punto_id == punto_id,
+            _sin_canceladas,
             TransaccionComponente.created_at >= day_start,
             TransaccionComponente.created_at < day_end,
         )
@@ -93,61 +112,58 @@ def _consumo_teorico_exacto(session, punto_id: int, fecha: date) -> dict:
     return {item_id: Decimal(str(total)) for item_id, total in rows}
 
 
-def _recibido_hoy(session, punto_id: int, fecha: date) -> dict:
-    day_start, day_end = _day_bounds(fecha)
-    rows = session.execute(
-        select(PedidoReabastecimientoItem.item_inventario_id, func.sum(PedidoReabastecimientoItem.cantidad_recibida))
-        .join(PedidoReabastecimiento, PedidoReabastecimiento.id == PedidoReabastecimientoItem.pedido_id)
-        .where(
-            PedidoReabastecimiento.punto_id == punto_id,
-            PedidoReabastecimiento.estado == "entregado",
-            PedidoReabastecimientoItem.cantidad_recibida.isnot(None),
-            PedidoReabastecimiento.confirmado_at >= day_start,
-            PedidoReabastecimiento.confirmado_at < day_end,
-        )
-        .group_by(PedidoReabastecimientoItem.item_inventario_id)
-    ).all()
-    return {item_id: Decimal(str(total)) for item_id, total in rows if total is not None}
+def _stock_actual(session, punto_id: int) -> list:
+    """Stock en Vivo con el mismo cálculo que el inventario del reporte de
+    cierre (domain/inventario_caja.py, 2026-12-17): sobre la caja en curso,
+    desde su apertura hasta ahora (o hasta su cierre). Estimado = apertura +
+    ingreso − consumo − desperdicio; con conteo de cierre, diferencia =
+    estimado − cierre (positiva: falta). Antes contaba por el día de hoy: con
+    la caja de ayer abierta no veía su apertura, el ingreso y el consumo eran
+    solo de hoy, no restaba el desperdicio y contaba las órdenes canceladas.
 
-
-def _stock_actual(session, punto_id: int, fecha: date) -> list:
-    # El stock parte del conteo de apertura: un item que no se cuenta al abrir
-    # (migración 022) no tiene stock conocido y no se lista.
+    El stock parte del conteo de apertura: un item que no se cuenta al abrir
+    (migración 022) no tiene stock conocido y no se lista."""
     items = session.execute(
         select(ItemInventario)
         .where(ItemInventario.activo.is_(True), ItemInventario.contar_apertura.is_(True))
-        .order_by(ItemInventario.orden_conteo)
+        .order_by(ItemInventario.orden_conteo, ItemInventario.id)
     ).scalars().all()
 
-    apertura_map = _detalle_map(session, punto_id, fecha, "apertura")
-    cierre_map = _detalle_map(session, punto_id, fecha, "cierre")
-    consumo_map = _consumo_teorico_exacto(session, punto_id, fecha)
-    recibido_map = _recibido_hoy(session, punto_id, fecha)
+    caja = _caja_de_stock(session, punto_id)
+    if caja is not None:
+        apertura_map = _conteo_caja(session, caja.id, "apertura")
+        cierre_map = _conteo_caja(session, caja.id, "cierre")
+        desde = caja.created_at or _day_bounds(caja.fecha)[0]
+        ingreso_map, consumo_map, desperdicio_map = inventario_caja.movimientos_inventario(
+            session, punto_id, desde, caja.cerrada_at)
+    else:
+        apertura_map = cierre_map = ingreso_map = consumo_map = desperdicio_map = {}
 
     resultado = []
     for item in items:
         apertura = apertura_map.get(item.id, Decimal("0"))
-        consumo_teorico = consumo_map.get(item.id, Decimal("0"))
-        recibido = recibido_map.get(item.id, Decimal("0"))
-        stock_estimado = apertura + recibido - consumo_teorico
-
+        recibido = ingreso_map.get(item.id, Decimal("0"))
+        consumo = consumo_map.get(item.id, Decimal("0"))
+        desperdicio = desperdicio_map.get(item.id, Decimal("0"))
+        stock_estimado = inventario_caja.inv_teorico(apertura, recibido, consumo, desperdicio)
         cierre = cierre_map.get(item.id)
-        fuga_detectada = None
-        if cierre is not None:
-            fuga_detectada = apertura - cierre - consumo_teorico
-
+        dif = inventario_caja.diferencia(stock_estimado, cierre)
         resultado.append(
             {
                 "item_id": item.id,
                 "nombre": item.nombre,
                 "unidad": item.unidad,
                 "tipo": item.tipo,
+                "caja_id": caja.id if caja else None,
                 "cantidad_apertura": float(apertura),
                 "cantidad_recibida": float(recibido),
-                "consumo_teorico": float(consumo_teorico),
+                "consumo_teorico": float(consumo),
+                "desperdicio": float(desperdicio),
                 "stock_estimado": float(stock_estimado),
                 "cantidad_cierre": float(cierre) if cierre is not None else None,
-                "fuga_detectada": float(fuga_detectada) if fuga_detectada is not None else None,
+                "diferencia": float(dif) if dif is not None else None,
+                # Nombre anterior de la diferencia, que la API sigue dando.
+                "fuga_detectada": float(dif) if dif is not None else None,
             }
         )
     return resultado
@@ -162,8 +178,10 @@ def _consumo_promedio_diario(session, punto_id: int) -> dict:
     rows = session.execute(
         select(TransaccionComponente.item_inventario_id, func.sum(TransaccionComponente.cantidad))
         .join(TransaccionVenta, TransaccionVenta.id == TransaccionComponente.transaccion_id)
+        .outerjoin(Orden, Orden.id == TransaccionVenta.orden_id)
         .where(
             TransaccionVenta.punto_id == punto_id,
+            _sin_canceladas,
             TransaccionComponente.created_at >= inicio,
             TransaccionComponente.created_at < fin,
         )
@@ -180,7 +198,8 @@ def stock_actual(
     effective_punto_id = _resolve_punto_id(current_user, punto_id)
     session = Session()
     try:
-        return _stock_actual(session, effective_punto_id, hoy_local())
+        stock = _stock_actual(session, effective_punto_id)
+        return _con_estado(stock, _recomendaciones(session, effective_punto_id, stock))
     finally:
         session.close()
 
@@ -194,7 +213,7 @@ def stock_proyeccion(
     effective_punto_id = _resolve_punto_id(current_user, punto_id)
     session = Session()
     try:
-        stock_hoy = {s["item_id"]: s for s in _stock_actual(session, effective_punto_id, hoy_local())}
+        stock_hoy = {s["item_id"]: s for s in _stock_actual(session, effective_punto_id)}
         promedio_map = _consumo_promedio_diario(session, effective_punto_id)
 
         resultado = []
@@ -214,43 +233,65 @@ def stock_proyeccion(
         session.close()
 
 
-def _recomendaciones(session, punto_id: int) -> list:
-    stock_hoy = _stock_actual(session, punto_id, hoy_local())
+def _recomendaciones(session, punto_id: int, stock: Optional[list] = None) -> list:
+    """Estado de cada item de Stock en Vivo (domain/reabastecimiento.py): con
+    regla, por su mínimo y máximo, como Abastecimiento; sin regla, por los
+    días que alcanza el stock con el consumo promedio de los últimos 7 días;
+    sin regla ni consumo, SIN_DATOS."""
+    stock = _stock_actual(session, punto_id) if stock is None else stock
     promedio_map = _consumo_promedio_diario(session, punto_id)
+    reglas = reabastecimiento.reglas_por_item(session, punto_id)
+    hoy = hoy_local()
+    consumo_ayer_map = _consumo_teorico_exacto(session, punto_id, hoy - timedelta(days=1)) if reglas else {}
 
     resultado = []
-    for s in stock_hoy:
-        stock_actual_val = Decimal(str(s["stock_estimado"]))
+    for s in stock:
+        stock_val = Decimal(str(s["stock_estimado"]))
         promedio = promedio_map.get(s["item_id"], Decimal("0"))
-
-        if promedio == 0:
-            dias_disponibles = None
-            recomendacion = "OK"
-            cantidad_sugerida = Decimal("0")
+        dias = stock_val / promedio if promedio else None
+        regla = reglas.get(s["item_id"])
+        if regla is not None:
+            minimo, maximo = float(regla.stock_minimo), float(regla.stock_maximo)
+            consumo_esperado = float(consumo_ayer_map.get(s["item_id"], 0)) * reabastecimiento.factor_dia_semana(
+                hoy, regla)
+            recomendacion = reabastecimiento.urgencia_por_regla(float(stock_val), minimo)
+            cantidad = Decimal(str(reabastecimiento.cantidad_por_regla(
+                float(stock_val), minimo, maximo, consumo_esperado)))
+            criterio = reabastecimiento.CRITERIO_REGLA
         else:
-            dias_disponibles = stock_actual_val / promedio
-            if dias_disponibles < 2:
-                recomendacion = "URGENTE"
-                cantidad_sugerida = promedio * 5
-            elif dias_disponibles < 5:
-                recomendacion = "NORMAL"
-                cantidad_sugerida = promedio * 7
-            else:
-                recomendacion = "OK"
-                cantidad_sugerida = Decimal("0")
+            recomendacion, dias, cantidad = reabastecimiento.estado_por_consumo(stock_val, promedio)
+            minimo = maximo = None
+            criterio = (reabastecimiento.CRITERIO_SIN_DATOS if recomendacion == reabastecimiento.SIN_DATOS
+                        else reabastecimiento.CRITERIO_CONSUMO)
 
         resultado.append(
             {
                 "item_id": s["item_id"],
                 "nombre": s["nombre"],
-                "stock_actual": float(stock_actual_val),
+                "stock_actual": float(stock_val),
                 "consumo_diario_promedio": float(promedio),
-                "dias_disponibles": float(dias_disponibles) if dias_disponibles is not None else None,
+                "dias_disponibles": float(dias) if dias is not None else None,
                 "recomendacion": recomendacion,
-                "cantidad_sugerida": float(cantidad_sugerida),
+                "criterio": criterio,
+                "stock_minimo": minimo,
+                "stock_maximo": maximo,
+                "cantidad_sugerida": float(cantidad),
             }
         )
     return resultado
+
+
+def _con_estado(stock: list, recomendaciones: list) -> list:
+    """Stock en Vivo con el estado de cada item, para todos los roles (antes
+    solo gerencia lo veía calculado; al responsable le salía todo OK)."""
+    por_item = {r["item_id"]: r for r in recomendaciones}
+    campos = ("recomendacion", "criterio", "dias_disponibles", "consumo_diario_promedio", "stock_minimo",
+              "stock_maximo")
+    return [
+        {**s, "estado": por_item[s["item_id"]]["recomendacion"],
+         **{c: por_item[s["item_id"]][c] for c in campos if c != "recomendacion"}}
+        for s in stock
+    ]
 
 
 @router.get("/stock/recomendaciones")
@@ -435,7 +476,8 @@ def recibir_pedido_reabastecimiento(
 
         pedido.estado = "entregado"
         # confirmado_at se usa también como "recibido_at" (no existe columna separada):
-        # se sobreescribe aquí para que _recibido_hoy() atribuya el stock al día real de recepción.
+        # se sobreescribe aquí para que Stock en Vivo y el reporte de cierre cuenten el
+        # ingreso en la caja en que se recibió (domain/inventario_caja.py).
         pedido.confirmado_at = datetime.utcnow()
 
         registrar_auditoria(

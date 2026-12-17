@@ -151,7 +151,7 @@ def test_stock_y_consumo_solo_con_los_items_que_tienen_su_conteo(api, datos, S):
     solo_cierre = _crear(api, datos, contar_apertura=False)
     s = S()
     try:
-        stock = {x["item_id"] for x in _stock_actual(s, datos["p1"], hoy_local())}
+        stock = {x["item_id"] for x in _stock_actual(s, datos["p1"])}
         consumo = {x["item_id"] for x in _calcular_consumo(s, datos["p1"], hoy_local())}
     finally:
         s.close()

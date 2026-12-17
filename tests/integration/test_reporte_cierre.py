@@ -23,6 +23,7 @@ from foodops.db.models_stock import (
     PedidoReabastecimiento,
     PedidoReabastecimientoItem,
     ProductoMenu,
+    ReglaReabastecimiento,
     TransaccionComponente,
 )
 from foodops.db.models_caja import (
@@ -386,11 +387,22 @@ def test_inventario_del_reporte_calcula_teorico_y_diferencia(api, S, tienda):
                                 tipo_origen="fijo", created_at=ahora - timedelta(minutes=30)))
     s.commit()
     s.close()
+
+    # Stock en Vivo con la caja abierta: mismo cálculo (desde la apertura).
+    en_vivo = _stock_en_vivo(api, t)
+    assert _fila_stock(en_vivo[ids["pollo"]]) == (10.0, 5.0, 3.0, 1.0, 11.0, 10.0, 1.0)
+    assert ids["salsa"] in en_vivo  # se cuenta al abrir: sale con apertura 0
     _cerrar(api, t)
 
     rep = api.get(_url_reporte(t["caja"]), headers=_auth(t["resp"])).json()
     filas = {i["item_id"]: i for i in rep["inventario"]["items"]}
     campos = ("apertura", "ingreso", "consumo", "desperdicio", "inv_teorico", "cierre", "diferencia")
+    # Ya cerrada, Stock en Vivo sigue mostrando esa caja, con los mismos
+    # números que el reporte (pedido de Jorge, 2026-12-17).
+    en_vivo = _stock_en_vivo(api, t)
+    for nombre in ("pollo", "vaso", "plato"):
+        assert _fila_stock(en_vivo[ids[nombre]]) == tuple(
+            0.0 if v is None and c == "apertura" else v for c, v in ((c, filas[ids[nombre]][c]) for c in campos)), nombre
     # Pollo: 10 + 5 − 3 − 1 = 11 teórico; contados 10: falta 1. El pedido y el
     # desperdicio de antes de abrir la caja y la orden cancelada no cuentan.
     assert tuple(filas[ids["pollo"]][c] for c in campos) == (10.0, 5.0, 3.0, 1.0, 11.0, 10.0, 1.0)
@@ -407,6 +419,120 @@ def test_inventario_del_reporte_calcula_teorico_y_diferencia(api, S, tienda):
     hoja = load_workbook(BytesIO(r.content))["Inventario"]
     (fila,) = [f for f in hoja.iter_rows(values_only=True) if f[0] == f"Pollo RT {marca}"]
     assert list(fila[3:]) == [10, 5, 3, 1, 11, 10, 1]
+
+
+def _stock_en_vivo(api, t):
+    r = api.get("/api/stock/actual", headers=_auth(t["resp"]))
+    assert r.status_code == 200, r.text
+    return {x["item_id"]: x for x in r.json()}
+
+
+def _fila_stock(x):
+    return (x["cantidad_apertura"], x["cantidad_recibida"], x["consumo_teorico"], x["desperdicio"],
+            x["stock_estimado"], x["cantidad_cierre"], x["diferencia"])
+
+
+def test_stock_en_vivo_usa_la_caja_de_ayer_abierta(api, S, tienda):
+    """Con la caja de ayer abierta (se cierra pasada la medianoche), Stock en
+    Vivo toma su apertura y cuenta desde que se abrió; antes buscaba la
+    apertura de hoy y salía todo en 0."""
+    t = tienda
+    ahora = datetime.utcnow()
+    s = S()
+    caja = s.get(CajaDiaria, t["caja"])
+    caja.fecha = HOY - timedelta(days=1)
+    caja.created_at = ahora - timedelta(hours=20)
+    item = ItemInventario(nombre=f"Pollo ayer {uuid.uuid4().hex[:6]}", tipo="vendible", unidad="unidad",
+                          orden_conteo=1)
+    s.add(item)
+    s.flush()
+    apertura = InventarioDiario(caja_id=t["caja"], punto_id=t["punto"], fecha=HOY - timedelta(days=1),
+                                momento="apertura", registrado_por=t["resp"]["user_id"], completado=True)
+    s.add(apertura)
+    s.flush()
+    s.add(InventarioDetalle(inventario_id=apertura.id, item_id=item.id, cantidad=30))
+    s.add(Desperdicio(punto_id=t["punto"], item_inventario_id=item.id, cantidad=2, unidad="unidad",
+                      registrado_por=t["resp"]["user_id"], created_at=ahora - timedelta(hours=1)))
+    s.commit()
+    item_id = item.id
+    s.close()
+    oid = _orden(S, t, t["vendedor"], 50, cobro="cobrada", metodo=MetodoPago.TARJETA)
+    s = S()
+    tv = s.execute(select(TransaccionVenta).where(TransaccionVenta.orden_id == oid)).scalar_one()
+    s.add(TransaccionComponente(transaccion_id=tv.id, item_inventario_id=item_id, cantidad=4,
+                                tipo_origen="fijo", created_at=ahora - timedelta(hours=2)))
+    s.commit()
+    s.close()
+
+    fila = _stock_en_vivo(api, t)[item_id]
+    assert fila["caja_id"] == t["caja"]
+    assert _fila_stock(fila) == (30.0, 0.0, 4.0, 2.0, 24.0, None, None)
+
+
+def test_estado_de_stock_en_vivo_para_el_responsable(api, S, tienda):
+    """Estado de cada item (2026-12-17), en cada fila y para el responsable
+    (antes solo gerencia lo tenía; al responsable le salía todo OK): con
+    regla, por su mínimo, como Abastecimiento; sin regla, por los días que
+    alcanza con el consumo promedio de 7 días, sin órdenes canceladas; sin
+    regla ni consumo, SIN_DATOS (antes OK, en verde, aunque estuviera en 0)."""
+    t = tienda
+    marca = uuid.uuid4().hex[:6]
+    s = S()
+    nombres = ("regla tienda", "regla general", "consumo", "sin datos")
+    items = [ItemInventario(nombre=f"Estado {n} {marca}", tipo="desechable", unidad="unidad", orden_conteo=k)
+             for k, n in enumerate(nombres, start=1)]
+    s.add_all(items)
+    s.flush()
+    apertura = InventarioDiario(caja_id=t["caja"], punto_id=t["punto"], fecha=HOY, momento="apertura",
+                                registrado_por=t["resp"]["user_id"], completado=True)
+    s.add(apertura)
+    s.flush()
+    for item, cant in zip(items, (8, 8, 9, 0)):
+        s.add(InventarioDetalle(inventario_id=apertura.id, item_id=item.id, cantidad=cant))
+    s.add_all([
+        # La de la tienda gana a la general del mismo item.
+        ReglaReabastecimiento(item_inventario_id=items[0].id, punto_venta_id=t["punto"], stock_minimo=20,
+                              stock_maximo=60),
+        ReglaReabastecimiento(item_inventario_id=items[0].id, punto_venta_id=None, stock_minimo=5, stock_maximo=9),
+        ReglaReabastecimiento(item_inventario_id=items[1].id, punto_venta_id=None, stock_minimo=10, stock_maximo=30),
+    ])
+    s.commit()
+    ids = [i.id for i in items]
+    s.close()
+    vendida = _orden(S, t, t["vendedor"], 50, cobro="cobrada", metodo=MetodoPago.TARJETA)
+    cancelada = _orden(S, t, t["vendedor"], 50, cobro="cobrada", metodo=MetodoPago.TARJETA)
+    s = S()
+    s.get(Orden, cancelada).estado = OrdenEstado.CANCELADO
+    for oid, cant in ((vendida, 14), (cancelada, 70)):
+        tv = s.execute(select(TransaccionVenta).where(TransaccionVenta.orden_id == oid)).scalar_one()
+        s.add(TransaccionComponente(transaccion_id=tv.id, item_inventario_id=ids[2], cantidad=cant,
+                                    tipo_origen="fijo", created_at=VENTA_AYER))
+    s.commit()
+    s.close()
+
+    filas = _stock_en_vivo(api, t)
+    estado = {i: (filas[i]["estado"], filas[i]["criterio"]) for i in ids}
+    # 8 bajo la mitad del mínimo de la tienda (20): urgente.
+    assert estado[ids[0]] == ("URGENTE", "regla")
+    assert (filas[ids[0]]["stock_minimo"], filas[ids[0]]["stock_maximo"]) == (20.0, 60.0)
+    # 8 bajo el mínimo general (10), sobre la mitad: por pedir.
+    assert estado[ids[1]] == ("NORMAL", "regla")
+    # 14 en 7 días = 2 por día; 9 alcanzan 4.5 días. Con la cancelada (84)
+    # serían 0.75 días: urgente.
+    assert estado[ids[2]] == ("NORMAL", "consumo")
+    assert (filas[ids[2]]["consumo_diario_promedio"], filas[ids[2]]["dias_disponibles"]) == (2.0, 4.5)
+    assert estado[ids[3]] == ("SIN_DATOS", "sin_datos")
+
+    # Gerencia ve lo mismo en su dashboard, y la sugerencia con regla es la
+    # de Abastecimiento: hasta el mínimo, sin pasar del máximo.
+    r = api.get("/api/gerencia/dashboard", params={"punto_id": t["punto"]}, headers=_auth(t["gerente_general"]))
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert {x["item_id"]: x["estado"] for x in d["stock"] if x["item_id"] in ids} == {
+        i: e for i, (e, _) in estado.items()}
+    rec = {x["item_id"]: x for x in d["recomendaciones"] if x["item_id"] in ids}
+    assert rec[ids[0]]["cantidad_sugerida"] == 12.0
+    assert rec[ids[3]]["recomendacion"] == "SIN_DATOS"
 
 
 def test_consumo_del_dia_expone_desperdicio_e_inv_teorico(api, S, tienda):

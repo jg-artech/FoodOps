@@ -50,10 +50,13 @@ class StockActualResponse(BaseModel):
     tipo: str
     cantidad_apertura: Decimal
     cantidad_recibida: Decimal
+    caja_id: Optional[int] = None
     consumo_teorico: Decimal
-    stock_estimado: Decimal
+    desperdicio: Decimal
+    stock_estimado: Decimal  # apertura + recibida − consumo − desperdicio
     cantidad_cierre: Optional[Decimal] = None
-    fuga_detectada: Optional[Decimal] = None
+    diferencia: Optional[Decimal] = None  # stock_estimado − cierre
+    fuga_detectada: Optional[Decimal] = None  # igual a diferencia (nombre anterior)
 
 
 class ProyeccionItemResponse(BaseModel):

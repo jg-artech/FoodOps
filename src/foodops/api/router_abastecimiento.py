@@ -24,6 +24,7 @@ from foodops.db.models_stock import (
     PedidoReabastecimientoItem,
     ReglaReabastecimiento,
 )
+from foodops.domain import reabastecimiento
 from foodops.domain.schemas import PuntoVentaCreate, PuntoVentaUpdate
 from foodops.domain.schemas_stock import (
     PedidoAbastecimientoCrearRequest,
@@ -45,25 +46,9 @@ _ROLES_GERENCIA = ("gerente_general", "admin")
 _URGENCIA_ORDEN = {"URGENTE": 0, "NORMAL": 1, "OK": 2}
 
 
-def _factor_dia_semana(fecha: date, regla: ReglaReabastecimiento) -> float:
-    dia = fecha.weekday()  # lunes=0 ... sábado=5, domingo=6
-    if dia == 6:
-        return float(regla.factor_domingo)
-    if dia == 5:
-        return float(regla.factor_sabado)
-    return 1.0
-
-
-def _regla_para(session, item_id: int, punto_id: int) -> Optional[ReglaReabastecimiento]:
-    reglas = session.execute(
-        select(ReglaReabastecimiento).where(
-            ReglaReabastecimiento.item_inventario_id == item_id,
-            ReglaReabastecimiento.activo.is_(True),
-            (ReglaReabastecimiento.punto_venta_id == punto_id) | (ReglaReabastecimiento.punto_venta_id.is_(None)),
-        )
-    ).scalars().all()
-    especifica = next((r for r in reglas if r.punto_venta_id == punto_id), None)
-    return especifica or next((r for r in reglas if r.punto_venta_id is None), None)
+# Criterio compartido con Stock en Vivo (domain/reabastecimiento.py).
+_factor_dia_semana = reabastecimiento.factor_dia_semana
+_regla_para = reabastecimiento.regla_para
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +82,8 @@ def sugerencias_abastecimiento(
         resultado_puntos = []
         for punto in puntos:
             consumo_ayer_map = _consumo_teorico_exacto(session, punto.id, ayer)
-            stock_map = {s["item_id"]: s["stock_estimado"] for s in _stock_actual(session, punto.id, fecha_objetivo)}
+            # Stock de la caja en curso (el de ahora), sea cual sea la fecha objetivo.
+            stock_map = {s["item_id"]: s["stock_estimado"] for s in _stock_actual(session, punto.id)}
 
             items_sugeridos = []
             for item in items:
@@ -116,16 +102,9 @@ def sugerencias_abastecimiento(
                 minimo = float(regla.stock_minimo)
                 maximo = float(regla.stock_maximo)
 
-                cantidad_sugerida = max(0.0, minimo - stock_actual_val + consumo_esperado * 0.5)
-                tope_maximo = max(0.0, maximo - stock_actual_val)
-                cantidad_sugerida = min(cantidad_sugerida, tope_maximo)
-
-                if stock_actual_val < minimo * 0.5:
-                    urgencia = "URGENTE"
-                elif stock_actual_val < minimo:
-                    urgencia = "NORMAL"
-                else:
-                    urgencia = "OK"
+                cantidad_sugerida = reabastecimiento.cantidad_por_regla(
+                    stock_actual_val, minimo, maximo, consumo_esperado)
+                urgencia = reabastecimiento.urgencia_por_regla(stock_actual_val, minimo)
 
                 items_sugeridos.append(
                     {
