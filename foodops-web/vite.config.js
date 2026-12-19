@@ -7,7 +7,9 @@ export default defineConfig({
   plugins: [
     vue(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // prompt: la versión nueva espera a que el usuario toque "Actualizar"
+      // (utils/versionNueva.js), en vez de recargar la pantalla sola.
+      registerType: 'prompt',
       injectRegister: false,
       devOptions: { enabled: true },
       includeAssets: ['Logo.png', 'icon-192.png', 'icon-512.png'],

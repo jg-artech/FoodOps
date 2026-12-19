@@ -8,6 +8,7 @@
       &copy; {{ year }} Artech &mdash;
       <a href="mailto:servicio@artechgt.com" class="hover:text-orange-500 transition">servicio@artechgt.com</a>
     </footer>
+    <AvisoVersionNueva />
   </div>
 </template>
 
@@ -15,6 +16,7 @@
 import { useAuthStore } from '@/store/index'
 import { useRoute } from 'vue-router'
 import NavBar from '@/components/NavBar.vue'
+import AvisoVersionNueva from '@/components/AvisoVersionNueva.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
