@@ -463,7 +463,7 @@ y a ENTREGADO sin cobro confirmado (`cobra_al_entregar()` en
 `router_ordenes.py`; ENTREGADO sigue exigiendo el vuelto entregado). Al
 marcarla LISTO sin cobro, `_preparar_salida_domicilio()` fija `vuelto_monto`
 (el cajero le da el cambio al piloto antes de salir) y no imprime nada
-(2026-12-19, decisión de Jorge; hasta entonces encolaba un papel con `motivo
+(2026-12-19, decisión de Jorge; 5200c70, en producción desde 2026-12-19; hasta entonces encolaba un papel con `motivo
 = "salida_domicilio"` y el responsable lo veía repetido, porque el ticket ya
 lo había impreso quien tomó la orden, que lo sigue imprimiendo como siempre).
 El cajero marca el vuelto preparado a mano en Caja ("Vuelto preparado", PUT
