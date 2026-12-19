@@ -28,6 +28,8 @@
       <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-gray-800 border border-gray-600"></span> &lt;15 min</span>
       <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-orange-800 border border-orange-400"></span> 15-30 min</span>
       <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-red-900 border border-red-500"></span> +30 min</span>
+      <!-- Cocina no tiene pie de página: la versión va aquí. -->
+      <span class="ml-auto text-gray-600">{{ textoVersion() }}</span>
     </div>
 
     <!-- Comandas -->
@@ -69,6 +71,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/store/index'
 import { ROLES_CANCELAR_COCINA, ROLES_MARCAR_LISTO, ROLES_MARCAR_VUELTO_ENTREGADO, puedeElegirResponsable, tieneRol } from '@/permisos.js'
 import { mensajeErrorEstado, mensajeErrorResponsable } from '@/utils/ordenes.js'
+import { textoVersion } from '@/utils/versionApp.js'
 import CancelarOrdenModal from '@/components/CancelarOrdenModal.vue'
 import KitchenTicket from '@/components/KitchenTicket.vue'
 import api from '@/services/api'
