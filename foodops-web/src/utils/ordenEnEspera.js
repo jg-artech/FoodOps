@@ -1,6 +1,7 @@
 // Orden en espera (migración 023): el cliente pasa a recogerla y paga al
-// llegar. No va a Cocina hasta que quien la tomó (o el responsable) la cobra
-// y la envía (POST /api/ordenes/{id}/enviar-cocina).
+// llegar. No va a Cocina hasta que un vendedor de la tienda (cualquiera, no
+// solo quien la tomó) o el responsable la cobra y la envía
+// (POST /api/ordenes/{id}/enviar-cocina).
 import { ROLES_ENVIAR_EN_ESPERA_AJENA, ROLES_LIBERAR_ESPERA, ROLES_SIN_COBRO_EFECTIVO, tieneRol } from '../permisos.js'
 
 export const METODOS_PAGO = [
@@ -25,18 +26,25 @@ export function estaPagada(orden) {
   return !!orden?.estado_cobro && orden.estado_cobro !== 'en_espera'
 }
 
-// Es suya o la ve como responsable (el vendedor, solo las suyas: decisión
-// de Jorge, 2026-12-15).
-function esSuyaOResponsable(usuario, orden) {
-  if (!usuario?.rol) return false
-  if (tieneRol(usuario, ROLES_ENVIAR_EN_ESPERA_AJENA)) return true
+function esPropia(usuario, orden) {
   return orden.tomada_por != null && orden.tomada_por === usuario.user_id
 }
 
-// La cobra y la envía (o la deja cobrada en espera) quien la tomó o un
-// responsable (403 para los demás); solo mientras no esté cobrada.
+// La cobra y la envía (o la deja cobrada en espera) quien la tomó, cualquier
+// vendedor de la tienda o un responsable (403 a cocina y reparto); solo
+// mientras no esté cobrada.
 export function puedeEnviarACocina(usuario, orden) {
-  return estaEnEspera(orden) && !estaPagada(orden) && esSuyaOResponsable(usuario, orden)
+  if (!usuario?.rol || !estaEnEspera(orden) || estaPagada(orden)) return false
+  return esPropia(usuario, orden) || tieneRol(usuario, ROLES_ENVIAR_EN_ESPERA_AJENA)
+}
+
+// En la tarjeta: las que esperan pago, todos los que pueden cobrarlas (el
+// vendedor también las de otros, 2026-12-19); las ya pagadas que el cliente
+// quiere más tarde, quien la tomó y el responsable, que es quien las envía.
+function laVe(usuario, orden) {
+  if (!usuario?.rol) return false
+  if (!estaPagada(orden)) return puedeEnviarACocina(usuario, orden)
+  return esPropia(usuario, orden) || tieneRol(usuario, ROLES_LIBERAR_ESPERA)
 }
 
 // Ya cobrada, la envía a cocina el responsable cuando él decide.
@@ -48,7 +56,7 @@ export function puedeLiberar(usuario, orden) {
 // viejas primero: ese cliente lleva más tiempo de haber llamado.
 export function enEsperaVisibles(ordenes, usuario) {
   return (ordenes || [])
-    .filter((o) => estaEnEspera(o) && esSuyaOResponsable(usuario, o))
+    .filter((o) => estaEnEspera(o) && laVe(usuario, o))
     .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
 }
 

@@ -270,16 +270,66 @@ def test_en_efectivo_sigue_el_flujo_de_entrega(api, S, tienda, producto):
     assert _leer(S, Orden, oid).estado_cobro == "cobrada"
 
 
-def test_permisos_para_enviar(api, S, tienda, producto):
+def test_permisos_para_enviar(api, S, empresa, tienda, producto):
     t = tienda
     oid = _en_espera(api, t, producto)
-    for quien in (t["vendedor2"], t["cocinero"]):
+    # Cocina no cobra; un vendedor de otra tienda, tampoco.
+    otra = _crear_tienda(S, empresa)
+    for quien in (t["cocinero"], otra["vendedor"]):
         r = _enviar(api, quien, oid, "tarjeta")
         assert r.status_code == 403, r.text
     # Admin y gerente general no cobran en efectivo.
     r = _enviar(api, t["gerente_general"], oid, "efectivo", "150.00")
     assert r.status_code == 422, r.text
     assert _leer(S, Orden, oid).estado.value == "en_espera"
+
+
+def test_cualquier_vendedor_de_la_tienda_la_cobra(api, S, tienda, producto):
+    """Decisión de Jorge (2026-12-19): el cliente que pasa a recoger llega
+    con cualquier vendedor. En efectivo el dinero queda a nombre de quien
+    cobra, para que cuadre en su Efectivo en mano."""
+    t = tienda
+    oid = _en_espera(api, t, producto)
+    r = _enviar(api, t["vendedor2"], oid, "efectivo", "200.00")
+    assert r.status_code == 200, r.text
+    assert (r.json()["estado"], r.json()["estado_cobro"]) == ("pendiente", "pendiente_recibir")
+    o = _leer(S, Orden, oid)
+    assert (o.tomada_por, o.vuelto) == (t["vendedor2"]["user_id"], 50.0)
+
+    por_entregar = lambda quien: [x["id"] for x in api.get(  # noqa: E731
+        "/api/caja/ordenes-por-entregar", headers=_auth(quien)).json()["ordenes"]]
+    assert oid in por_entregar(t["vendedor2"])
+    assert oid not in por_entregar(t["vendedor"])
+    # Ya cobrada: el que la tomó no la cobra otra vez.
+    assert _enviar(api, t["vendedor"], oid, "tarjeta").status_code == 409
+
+
+def test_el_vendedor_ve_el_total_de_las_que_esperan_pago(api, S, tienda, producto):
+    """Para cobrarla, el vendedor que no la tomó ve su total y precios
+    mientras espera el pago; ya cobrada es venta y se le oculta, como las
+    demás órdenes ajenas."""
+    t = tienda
+
+    def vista(oid):
+        r = api.get("/api/ordenes/", headers=_auth(t["vendedor2"]))
+        assert r.status_code == 200, r.text
+        return next(o for o in r.json() if o["id"] == oid)
+
+    oid = _en_espera(api, t, producto)
+    # El vendedor ve solo las de hoy, y el reloj de la prueba está fijo.
+    s = S()
+    s.get(Orden, oid).created_at = VENTA_HOY
+    s.commit()
+    s.close()
+    o = vista(oid)
+    assert (o["total"], o.get("total_oculto", False)) == (150.0, False)
+    assert [(i["precio_unitario"], i["subtotal"]) for i in o["items"]] == [(75.0, 150.0)]
+
+    # Pagada con tarjeta y retenida: sigue a nombre de quien la tomó.
+    assert _enviar(api, t["vendedor"], oid, "tarjeta", despues=True).status_code == 200
+    o = vista(oid)
+    assert (o["estado"], o["total"], o["total_oculto"]) == ("en_espera", None, True)
+    assert [(i["precio_unitario"], i["subtotal"]) for i in o["items"]] == [(None, None)]
 
 
 def test_el_responsable_la_envia_y_el_efectivo_queda_a_su_nombre(api, S, tienda, producto):

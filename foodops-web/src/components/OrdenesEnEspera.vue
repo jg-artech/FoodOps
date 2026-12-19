@@ -30,7 +30,7 @@
           <span class="font-bold text-gray-800 tabular-nums shrink-0">{{ formatQ(o.total) }}</span>
         </div>
         <div class="mt-2 flex gap-2">
-          <button @click="aEditar = o" title="Corregir teléfono"
+          <button v-if="puedeEditarEntrega(auth.user, o)" @click="aEditar = o" title="Corregir teléfono"
             class="shrink-0 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold px-3 rounded-xl text-sm">
             ✏️ Teléfono
           </button>
@@ -65,6 +65,7 @@ import api from '@/services/api'
 import { formatQ } from '@/utils/moneda.js'
 import { numeroCorto } from '@/utils/entregasEfectivo.js'
 import { enEsperaVisibles, estaPagada, puedeEnviarACocina, puedeLiberar } from '@/utils/ordenEnEspera.js'
+import { puedeEditarEntrega } from '@/utils/datosEntrega.js'
 import { useLiberarCocina } from '@/utils/liberarCocina.js'
 import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 import EnviarACocinaModal from '@/components/EnviarACocinaModal.vue'

@@ -540,7 +540,9 @@ def listar_ordenes(
     hora de Guatemala, sin parámetro que lo cambie.
     ROLES_SOLO_IMPORTES_PROPIOS (vendedor): "total" solo en las órdenes que
     tomó él; en las demás, total = null y total_oculto = true, y cada item
-    sale con precio_unitario = null y subtotal = null.
+    sale con precio_unitario = null y subtotal = null. Excepción: una orden
+    en espera sin cobrar va con sus importes, porque cualquier vendedor la
+    cobra cuando llega el cliente y todavía no es venta (2026-12-19).
     """
     # Este endpoint no exige rol (lo usan cocina y reparto), así que la
     # resolución general de core.auth (que trata a gerente_central como
@@ -596,7 +598,8 @@ def listar_ordenes(
                 punto_nombre=nombres_punto.get(o.punto_id),
                 datos_factura=datos_factura.get(o.id),
             )
-            if solo_importes_propios and o.tomada_por != current_user.user_id:
+            if (solo_importes_propios and o.tomada_por != current_user.user_id
+                    and not _en_espera_sin_cobrar(o)):
                 d["total"] = None
                 d["total_oculto"] = True
                 # Recibido y vuelto también permiten reconstruir el total.
@@ -837,9 +840,18 @@ def actualizar_estado_orden(
         session.close()
 
 
-# Además de quien la tomó, envían una orden en espera estos roles: el
-# vendedor que la tomó puede no estar cuando llega el cliente.
-ROLES_ENVIAR_EN_ESPERA_AJENA = ("resp_tienda", "gerente_punto", "gerente_general", "admin")
+# Además de quien la tomó, cobran y envían una orden en espera estos roles:
+# el cliente que pasa a recoger llega con cualquier vendedor, y el que la
+# tomó (domicilio, por teléfono) puede no estar. Cualquier vendedor de la
+# tienda la cobra (decisión de Jorge, 2026-12-19; antes solo quien la tomó y
+# el responsable). Cocina y reparto no cobran.
+ROLES_ENVIAR_EN_ESPERA_AJENA = ("tomador_orden", "resp_tienda", "gerente_punto", "gerente_general", "admin")
+
+
+def _en_espera_sin_cobrar(o: Orden) -> bool:
+    """Orden en espera que el cliente todavía no paga: no es venta, así que
+    su total no revela lo vendido."""
+    return o.estado == OrdenEstado.EN_ESPERA and o.estado_cobro == ESTADO_COBRO_EN_ESPERA
 
 
 def _activar_transacciones_en_espera(session, orden: Orden, ahora: datetime) -> int:
@@ -882,9 +894,11 @@ def enviar_a_cocina(
     cobrada, hasta que el responsable la envía (POST /{id}/liberar-cocina).
 
     Validaciones: orden existe (404) -> tienda (403) -> está en espera y sin
-    cobrar (409) -> la cobra quien la tomó o ROLES_ENVIAR_EN_ESPERA_AJENA
-    (403) -> admin y gerente general no cobran en efectivo (422) -> el
-    efectivo recibido alcanza para el total (422).
+    cobrar (409) -> la cobra quien la tomó o ROLES_ENVIAR_EN_ESPERA_AJENA,
+    que incluye a cualquier vendedor de la tienda (403 a cocina y reparto)
+    -> admin y gerente general no cobran en efectivo (422) -> el efectivo
+    recibido alcanza para el total (422). Si dos la cobran a la vez, el
+    segundo recibe 409 (la fila se bloquea al leerla).
 
     Desde aquí sigue el flujo de siempre: en efectivo queda pendiente de
     recibir y entra en "Efectivo en mano" de quien la cobra (si no es quien
@@ -907,7 +921,7 @@ def enviar_a_cocina(
         if orden.tomada_por != current_user.user_id and current_user.rol not in ROLES_ENVIAR_EN_ESPERA_AJENA:
             raise HTTPException(
                 status_code=403,
-                detail="Solo quien tomó la orden o el responsable de la tienda la envía a cocina",
+                detail="Tu rol no cobra órdenes en espera: la cobra un vendedor o el responsable de la tienda",
             )
         efectivo = body.metodo_pago == MetodoPago.EFECTIVO
         if efectivo and current_user.rol in ROLES_SIN_COBRO_EFECTIVO:

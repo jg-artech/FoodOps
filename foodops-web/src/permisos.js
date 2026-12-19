@@ -27,9 +27,11 @@ export const ROLES_CONFIRMAR_COBRO = [
 ]
 
 // router_ordenes.py: ROLES_ENVIAR_EN_ESPERA_AJENA. Además de quien la tomó,
-// envían a cocina una orden en espera (el cliente llegó a pagar).
+// cobran y envían a cocina una orden en espera (el cliente llegó a pagar):
+// cualquier vendedor de la tienda, porque el cliente llega con cualquiera
+// (decisión de Jorge, 2026-12-19), y el responsable.
 export const ROLES_ENVIAR_EN_ESPERA_AJENA = [
-  'resp_tienda', 'gerente_punto', 'gerente_general', 'admin',
+  'tomador_orden', 'resp_tienda', 'gerente_punto', 'gerente_general', 'admin',
 ]
 
 // router_ordenes.py: ROLES_LIBERAR_ESPERA. Envían a cocina una orden en

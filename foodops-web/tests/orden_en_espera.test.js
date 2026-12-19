@@ -20,19 +20,25 @@ const enviada = { id: 3, estado: 'pendiente', estado_cobro: 'cobrada', tomada_po
 // Pagada y retenida: el cliente la quiere más tarde.
 const pagada = { id: 4, estado: 'en_espera', estado_cobro: 'pendiente_recibir', tomada_por: 10, created_at: '2026-12-15 17:30:00' }
 
-test('la envía quien la tomó o un responsable; nadie envía una que ya salió', () => {
+test('la cobra cualquier vendedor o un responsable; nadie cobra una que ya salió', () => {
   assert.equal(puedeEnviarACocina(vendedor, propia), true)
-  assert.equal(puedeEnviarACocina(otroVendedor, propia), false)
+  // El cliente llega con cualquier vendedor (decisión de Jorge, 2026-12-19).
+  assert.equal(puedeEnviarACocina(otroVendedor, propia), true)
   assert.equal(puedeEnviarACocina(cocinero, propia), false)
   assert.equal(puedeEnviarACocina(responsable, propia), true)
   assert.equal(puedeEnviarACocina(responsable, enviada), false)
   assert.equal(puedeEnviarACocina(null, propia), false)
 })
 
-test('el vendedor ve solo las suyas; el responsable, todas, las más viejas primero', () => {
-  const todas = [propia, ajena, enviada, pagada]
-  assert.deepEqual(enEsperaVisibles(todas, vendedor).map((o) => o.id), [4, 1])
-  assert.deepEqual(enEsperaVisibles(todas, responsable).map((o) => o.id), [4, 2, 1])
+test('el vendedor ve las que esperan pago y sus pagadas; el responsable, todas; las más viejas primero', () => {
+  // Pagada por otro vendedor y retenida: la envía el responsable, no se ve.
+  const pagadaAjena = { ...pagada, id: 5, tomada_por: 11 }
+  const todas = [propia, ajena, enviada, pagada, pagadaAjena]
+  assert.deepEqual(enEsperaVisibles(todas, vendedor).map((o) => o.id), [4, 2, 1])
+  assert.deepEqual(enEsperaVisibles(todas, otroVendedor).map((o) => o.id), [5, 2, 1])
+  assert.deepEqual(enEsperaVisibles(todas, responsable).map((o) => o.id), [4, 5, 2, 1])
+  // Cocina no cobra: no las ve.
+  assert.deepEqual(enEsperaVisibles(todas, cocinero), [])
   assert.deepEqual(enEsperaVisibles(null, responsable), [])
 })
 
