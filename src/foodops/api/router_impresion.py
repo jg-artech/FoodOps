@@ -31,6 +31,7 @@ from foodops.core.config import settings
 from foodops.core.permisos_ordenes import ROLES_SOLO_ORDENES_DE_HOY
 # _payload_ticket se conserva con su nombre de siempre: lo importan pruebas
 # y vive en domain/impresion.py para que lo use también el router de entregas.
+from foodops.api.router_ordenes import ticket_espera_confirmacion
 from foodops.domain.impresion import encolar_ticket_orden, es_reimpresion_vuelto
 from foodops.domain.impresion import payload_ticket as _payload_ticket  # noqa: F401
 from foodops.utils.timeutils import limites_hoy_guatemala
@@ -99,6 +100,9 @@ MOTIVO_MIN_CARACTERES = 5
 # Código del 409 de POST /ticket. El frontend decide por el código, nunca
 # por el texto: IMPRIMIR_INACTIVA -> window.print() de siempre.
 COD_IMPRIMIR_INACTIVA = "IMPRIMIR_INACTIVA"
+# 409 de POST /ticket: orden de un cliente que pasa a recoger con el pago sin
+# confirmar; su ticket sale cuando el responsable confirma el efectivo.
+COD_TICKET_AL_CONFIRMAR = "TICKET_AL_CONFIRMAR"
 
 
 # ---------------------------------------------------------------------------
@@ -336,7 +340,13 @@ def crear_trabajo_ticket(
 
     Desde la migración 019 el ticket de venta sale desde que se crea la
     orden, también en efectivo: el cobro se confirma después, por lote, y el
-    cliente no espera esa entrega para llevarse su ticket (§7)."""
+    cliente no espera esa entrega para llevarse su ticket (§7).
+
+    Excepción (decisión de Jorge, 2026-12-19): una orden de un cliente que
+    pasa a recoger con el pago sin confirmar no se imprime, para nadie y en
+    cualquier tienda: 409 TICKET_AL_CONFIRMAR. Su ticket sale una sola vez
+    cuando el responsable confirma el efectivo; ya cobrada, se reimprime
+    como cualquiera. Domicilio no entra: quien la tomó imprime su ticket."""
     session = Session()
     try:
         orden = session.get(Orden, body.orden_id)
@@ -349,6 +359,15 @@ def crear_trabajo_ticket(
             raise HTTPException(
                 status_code=409,
                 detail="La orden está en espera: su ticket sale al enviarla a cocina",
+            )
+
+        if ticket_espera_confirmacion(orden):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "codigo": COD_TICKET_AL_CONFIRMAR,
+                    "mensaje": "El ticket de esta orden sale cuando el responsable confirma el pago",
+                },
             )
 
         punto = _get_punto_activo(session, orden.punto_id)

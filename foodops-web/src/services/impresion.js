@@ -9,6 +9,9 @@ import api from '@/services/api'
 // Código del 409 de POST /ticket (detail.codigo). Se decide por código,
 // nunca por el texto del mensaje.
 export const COD_IMPRIMIR_INACTIVA = 'IMPRIMIR_INACTIVA'
+// Pasa a recoger con el pago sin confirmar: su ticket sale cuando el
+// responsable confirma el efectivo (2026-12-19). Sin window.print().
+export const COD_TICKET_AL_CONFIRMAR = 'TICKET_AL_CONFIRMAR'
 
 // error = "caducado" en un ABRIR_CAJON que venció (120 s) antes de abrirse.
 export const ERROR_CADUCADO = 'caducado'

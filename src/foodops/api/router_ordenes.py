@@ -179,7 +179,9 @@ def cobra_al_entregar(o: Orden) -> bool:
 
 
 def salida_domicilio_impresa(session, orden_id: int) -> bool:
-    """¿Ya se encoló el ticket de salida de esta orden a domicilio?"""
+    """¿Ya se encoló el ticket de salida de esta orden a domicilio? Desde el
+    2026-12-19 ya no se encola: queda para las órdenes liberadas antes, que
+    no deben imprimir otro papel al confirmar su efectivo."""
     return session.execute(
         select(TrabajoImpresion.id).where(
             TrabajoImpresion.orden_id == orden_id,
@@ -188,42 +190,44 @@ def salida_domicilio_impresa(session, orden_id: int) -> bool:
     ).first() is not None
 
 
+def domicilio_salio_sin_cobro(o: Orden) -> bool:
+    """Domicilio en efectivo que salió (o está por salir) sin el cobro
+    confirmado: el pago todavía no se confirma, o la orden ya está en listo o
+    entregado. Al marcarla LISTO no se imprime nada (2026-12-19): su vuelto
+    se prepara a mano en Caja y al confirmar su efectivo no sale papel, porque
+    el ticket lo imprime quien la tomó."""
+    return cobra_al_entregar(o) and (
+        o.estado_cobro == ESTADO_COBRO_PENDIENTE or o.estado in (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
+    )
+
+
+def es_pasa_a_recoger(o: Orden) -> bool:
+    """Cliente que pasa a recoger: en espera o ya enviada a cocina desde ahí
+    (migración 023)."""
+    return o.estado == OrdenEstado.EN_ESPERA or o.enviada_cocina_at is not None
+
+
+def ticket_espera_confirmacion(o: Orden) -> bool:
+    """Orden de un cliente que pasa a recoger con el pago sin confirmar: no se
+    imprime su ticket (ni el vendedor ni nadie); sale una sola vez cuando el
+    responsable confirma el efectivo (decisión de Jorge, 2026-12-19). Con
+    tarjeta o transferencia queda cobrada al cobrarla y se imprime como
+    siempre. Domicilio no entra: quien la tomó imprime su ticket."""
+    return es_pasa_a_recoger(o) and o.estado_cobro != ESTADO_COBRO_COBRADA
+
+
 def _preparar_salida_domicilio(session, orden: Orden, usuario_id: int) -> None:
     """Al marcar LISTO una orden a domicilio en efectivo sin cobrar: fija el
-    vuelto (el cajero se lo da al piloto antes de salir) y, con impresora,
-    encola un solo papel con el detalle de la orden, la dirección y el vuelto
-    (ticket_vuelto; sin vuelto, el ticket detallado). El ok del agente marca
-    el vuelto preparado, como en una entrega. Nunca bloquea el cambio de
-    estado: si el encolado falla, el cajero usa Reintentar en Caja."""
-    if salida_domicilio_impresa(session, orden.id):
-        return
+    vuelto (el cajero se lo da al piloto antes de salir y lo marca preparado
+    a mano en Caja). No imprime nada (2026-12-19; antes salía aquí un papel
+    con motivo salida_domicilio y el responsable lo veía repetido, porque el
+    ticket ya lo había impreso quien tomó la orden)."""
     vuelto = Decimal("0")
     if orden.dinero_recibido is not None and orden.vuelto:
         vuelto = max(Decimal(str(orden.vuelto)), Decimal("0"))
     if vuelto > 0 and orden.vuelto_monto is None:
         orden.vuelto_monto = vuelto
     session.flush()
-    punto = session.get(PuntoVenta, orden.punto_id)
-    trabajo_id = None
-    if punto is not None and punto.impresora_activa:
-        # Import local: domain.impresion importa este módulo (_orden_dict).
-        from foodops.domain.impresion import encolar_ticket_orden, encolar_ticket_vuelto
-        try:
-            with session.begin_nested():
-                if vuelto > 0:
-                    vendedor = session.get(Usuario, orden.tomada_por) if orden.tomada_por else None
-                    trabajo = encolar_ticket_vuelto(
-                        session, orden, punto, usuario_id,
-                        vendedor_nombre=(vendedor.nombre_completo or vendedor.username) if vendedor else None,
-                        reimpresion=False,
-                    )
-                else:
-                    trabajo = encolar_ticket_orden(session, orden, punto, usuario_id)
-                trabajo.motivo = MOTIVO_TICKET_SALIDA_DOMICILIO
-                session.flush()
-                trabajo_id = trabajo.id
-        except Exception:
-            logger.exception("No se pudo encolar el ticket de salida de la orden a domicilio %s", orden.id)
     registrar_auditoria(
         session,
         accion="LIBERAR_DOMICILIO_SIN_COBRO",
@@ -236,7 +240,6 @@ def _preparar_salida_domicilio(session, orden: Orden, usuario_id: int) -> None:
             "total": float(orden.total),
             "recibido": float(orden.dinero_recibido) if orden.dinero_recibido is not None else None,
             "vuelto": float(vuelto),
-            "trabajo_id": trabajo_id,
         },
     )
 
@@ -750,8 +753,9 @@ def actualizar_estado_orden(
       en_espera (409): sale de la espera solo por POST /{id}/enviar-cocina.
     - listo/entregado sin cobro confirmado (estado_cobro distinto de
       cobrada): 409, en cualquier método de pago, salvo domicilio en efectivo
-      (cobra_al_entregar). Al pasar esa orden a listo sin cobro sale su
-      ticket con el vuelto (_preparar_salida_domicilio).
+      (cobra_al_entregar). Al pasar esa orden a listo sin cobro se fija su
+      vuelto, sin imprimir nada (_preparar_salida_domicilio): su ticket sale
+      al confirmar el efectivo.
     """
     nuevo_estado = data.get("estado")
     try:

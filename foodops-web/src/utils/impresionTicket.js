@@ -14,10 +14,11 @@
 // - Cualquier otro error: se muestra y se ofrece window.print() manual.
 import { onBeforeUnmount, ref } from 'vue'
 import { useAuthStore } from '@/store/index'
-import { ROLES_IMPRESION_TICKET, tieneRol } from '@/permisos.js'
+import { ROLES_IMPRESION_TICKET, TEXTO_TICKET_AL_CONFIRMAR, ticketAlConfirmarPago, tieneRol } from '@/permisos.js'
 import { imprimirTicket as imprimirEnNavegador } from '@/utils/ticket.js'
 import {
   COD_IMPRIMIR_INACTIVA,
+  COD_TICKET_AL_CONFIRMAR,
   imprimirTicket,
   listarTrabajos,
   normalizarError,
@@ -79,6 +80,11 @@ export function useImpresionTicket() {
   async function imprimir(orden) {
     limpiar()
     ordenActual = orden
+    // Pasa a recoger sin pago confirmado: ni agente ni navegador.
+    if (ticketAlConfirmarPago(orden)) {
+      avisoMsg.value = TEXTO_TICKET_AL_CONFIRMAR
+      return
+    }
     if (!tieneRol(auth.user, ROLES_IMPRESION_TICKET)) {
       imprimirEnNavegador(orden)
       return
@@ -92,6 +98,8 @@ export function useImpresionTicket() {
       const err = normalizarError(e)
       if (err.status === 409 && err.codigo === COD_IMPRIMIR_INACTIVA) {
         imprimirEnNavegador(orden)
+      } else if (err.status === 409 && err.codigo === COD_TICKET_AL_CONFIRMAR) {
+        avisoMsg.value = err.mensaje || TEXTO_TICKET_AL_CONFIRMAR
       } else if (err.status === 403) {
         errorMsg.value = 'No tienes permiso para imprimir este ticket'
       } else {

@@ -439,9 +439,11 @@ requiere copiar `escpos.py` al agente de la tienda.
 **Orden en espera (migración 023, 2026-12-15).** Una orden que el cliente
 paga al llegar a recogerla no imprime nada mientras espera: POST
 /api/impresion/ticket responde 409 y Órdenes no ofrece reimprimirla. Al
-enviarla a cocina se imprime como cualquier orden nueva (botón "Imprimir
-ticket" de la ventana de cobro, igual que en Nueva orden); en efectivo, el
-papel con el cobro confirmado sale después, al confirmar la entrega por lote.
+enviarla a cocina con tarjeta o transferencia se imprime como cualquier orden
+nueva (botón "Imprimir ticket" de la ventana de cobro, igual que en Nueva
+orden); en efectivo no hay botón y su único papel sale al confirmar la
+entrega por lote (ver "Pasa a recoger: el ticket sale al confirmar el
+pago").
 
 **Pagada y preparada más tarde (2026-12-15).** Si al cobrarla el cliente la
 quiere más tarde (preparar_despues), la orden queda en espera ya cobrada y no
@@ -460,16 +462,38 @@ trae el dinero después, así que una orden a domicilio en efectivo pasa a LISTO
 y a ENTREGADO sin cobro confirmado (`cobra_al_entregar()` en
 `router_ordenes.py`; ENTREGADO sigue exigiendo el vuelto entregado). Al
 marcarla LISTO sin cobro, `_preparar_salida_domicilio()` fija `vuelto_monto`
-(el cajero le da el cambio al piloto antes de salir) y, con
-`impresora_activa`, encola un solo papel con `motivo = "salida_domicilio"`:
-el `ticket_vuelto` (detalle de la orden, dirección y bloque `"vuelto"`) si hay
-vuelto, o el ticket detallado si no. El ok del agente marca el vuelto
-preparado, igual que en una entrega. El encolado va en su SAVEPOINT y nunca
-bloquea el cambio de estado; si falla, el cajero usa Reintentar en Caja. Al
-confirmar después la entrega del efectivo, `resolver_entrega()` no encola otro
-papel para esa orden. Sin impresora no se imprime nada y el cajero marca el
-vuelto preparado a mano. El cierre sigue bloqueado mientras la orden esté
-pendiente de recibir. Para llevar no cambia. No requiere actualizar el agente.
+(el cajero le da el cambio al piloto antes de salir) y no imprime nada
+(2026-12-19, decisión de Jorge; hasta entonces encolaba un papel con `motivo
+= "salida_domicilio"` y el responsable lo veía repetido, porque el ticket ya
+lo había impreso quien tomó la orden, que lo sigue imprimiendo como siempre).
+El cajero marca el vuelto preparado a mano en Caja ("Vuelto preparado", PUT
+/api/caja/vueltos/{id}/preparado-manual, que con impresora solo se permite
+para estas órdenes; `preparar_a_mano` en GET /api/caja/vueltos), Reintentar
+responde 409 y, ya entregado el vuelto al piloto, la orden pasa a ENTREGADO.
+Al confirmar después la entrega del efectivo, `resolver_entrega()` no encola
+ningún papel para una orden a domicilio que ya está en LISTO o ENTREGADO
+(`domicilio_salio_sin_cobro()`), ni para una liberada antes del cambio, que
+ya tiene su papel `salida_domicilio` (`salida_domicilio_impresa()`). Si el
+vuelto no se marcó antes, sigue en Caja para marcarlo a mano. Un domicilio
+cuyo efectivo se confirma antes de LISTO imprime al confirmar, como cualquier
+entrega. El cierre sigue bloqueado mientras la orden esté pendiente de
+recibir. Para llevar no cambia. No requiere actualizar el agente.
+
+**Pasa a recoger: el ticket sale al confirmar el pago (2026-12-19).**
+Decisión de Jorge: una orden de un cliente que pasa a recoger (en espera o ya
+enviada a cocina desde ahí; `es_pasa_a_recoger()`) con el pago sin confirmar
+no se imprime, ni por el vendedor ni por nadie y en cualquier tienda: POST
+/api/impresion/ticket responde 409 con `codigo = "TICKET_AL_CONFIRMAR"`
+(`ticket_espera_confirmacion()`), antes de revisar la impresora, y el
+frontend no ofrece imprimir (la ventana de cobro muestra "El ticket sale
+cuando el responsable confirma el pago"; `ticketAlConfirmarPago()` y
+`puedeReimprimir()` en `permisos.js`; `impresionTicket.js` no cae a
+window.print()). Su único papel sale cuando el responsable confirma la
+entrega del efectivo, como en cualquier entrega. Con tarjeta o transferencia
+queda cobrada al cobrarla y se imprime como siempre. Ya cobrada, se
+reimprime como cualquiera. En una tienda sin impresora la confirmación no
+imprime: el responsable la reimprime desde Órdenes ya cobrada. Domicilio no
+entra: quien tomó la orden imprime su ticket.
 
 **Ticket de vuelto (`tipo = "ticket_vuelto"`, migración 019).** Lo arma
 `payload_ticket_detallado_con_vuelto()` (`domain/impresion.py`): el

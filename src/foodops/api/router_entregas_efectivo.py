@@ -37,6 +37,7 @@ from foodops.api.router_ordenes import (
     ESTADO_COBRO_COBRADA,
     ESTADO_COBRO_PENDIENTE,
     _concepto_cobro,
+    domicilio_salio_sin_cobro,
     salida_domicilio_impresa,
 )
 from foodops.core.audit import registrar_auditoria
@@ -492,9 +493,10 @@ def resolver_entrega(
                 # detalle de la orden y la leyenda VUELTO; sin vuelto, el
                 # ticket detallado (pedido de Centro, 2026-12-13).
                 ticket_orden_id = None
-                # Domicilio en efectivo: su papel ya salió al marcarla LISTO,
-                # antes de que el piloto saliera (2026-12-15).
-                ya_salio = salida_domicilio_impresa(session, o.id)
+                # Domicilio en efectivo que ya salió sin cobro: su ticket lo
+                # imprimió quien la tomó (hasta el 2026-12-19 también salía un
+                # papel al marcarla LISTO); no sale otro al confirmar.
+                ya_salio = salida_domicilio_impresa(session, o.id) or domicilio_salio_sin_cobro(o)
                 # En espera ya cobrada (el cliente la quiere más tarde): su
                 # papel sale cuando el responsable la envía a cocina.
                 retenida = o.estado == OrdenEstado.EN_ESPERA
@@ -679,6 +681,11 @@ def listar_vueltos(
         trabajos = _ultimo_ticket_vuelto(session, [o.id for o in ordenes])
         nombres = _nombres(session, [o.tomada_por for o in ordenes])
         filas = [_vuelto_dict(o, trabajos.get(o.id), nombres) for o in ordenes]
+        # Se prepara a mano (sin ticket): tienda sin impresora, o domicilio
+        # que salió sin cobro (al marcarlo LISTO ya no se imprime su vuelto).
+        impresora = bool(punto and punto.impresora_activa)
+        for o, f in zip(ordenes, filas):
+            f["preparar_a_mano"] = not impresora or domicilio_salio_sin_cobro(o)
         return {
             "impresora_activa": bool(punto and punto.impresora_activa),
             "pendientes": [f for f in filas if f["vuelto_estado"] is None],
@@ -724,6 +731,13 @@ def _imprimir_vuelto(orden_id: int, current_user: TokenData, *, reimpresion: boo
             raise HTTPException(
                 status_code=409,
                 detail="La orden está en espera: su ticket con el vuelto sale cuando el responsable la envía a cocina",
+            )
+        # Domicilio que salió sin cobro: su vuelto no imprime papel, se marca
+        # preparado a mano (2026-12-19).
+        if not reimpresion and domicilio_salio_sin_cobro(orden):
+            raise HTTPException(
+                status_code=409,
+                detail="Orden a domicilio: marca el vuelto como preparado, sin ticket",
             )
         punto = session.get(PuntoVenta, orden.punto_id)
         if punto is None or not punto.impresora_activa:
@@ -789,12 +803,14 @@ def marcar_vuelto_preparado_manual(
     current_user: TokenData = Depends(requiere_rol(*_ROLES_CAJERO)),
 ):
     """Tiendas sin impresora activa: el cajero marca el vuelto como preparado.
-    No se marca al abrir window.print(), que no confirma que salió papel."""
+    No se marca al abrir window.print(), que no confirma que salió papel.
+    Con impresora, solo el de un domicilio que salió sin cobro: al marcarlo
+    LISTO ya no se imprime su vuelto (2026-12-19)."""
     session = Session()
     try:
         orden = _cargar_orden_vuelto(session, orden_id, current_user)
         punto = session.get(PuntoVenta, orden.punto_id)
-        if punto is not None and punto.impresora_activa:
+        if punto is not None and punto.impresora_activa and not domicilio_salio_sin_cobro(orden):
             raise HTTPException(
                 status_code=409,
                 detail="Esta tienda imprime el ticket de vuelto: usa Reintentar",

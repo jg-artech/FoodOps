@@ -89,11 +89,24 @@ export const ROLES_CENTRAL = ['gerente_central', 'gerente_general', 'admin']
 // los importes de las órdenes que no tomaron ellos.
 export const ROLES_SOLO_IMPORTES_PROPIOS = ['tomador_orden']
 
+// router_ordenes.py: ticket_espera_confirmacion. Orden de un cliente que
+// pasa a recoger (en espera o enviada a cocina desde ahí) con el pago sin
+// confirmar: nadie imprime su ticket; sale una sola vez cuando el
+// responsable confirma el efectivo (decisión de Jorge, 2026-12-19). Con
+// tarjeta o transferencia queda cobrada al cobrarla. Domicilio no entra:
+// quien la tomó imprime su ticket.
+export const TEXTO_TICKET_AL_CONFIRMAR = '🧾 El ticket sale cuando el responsable confirma el pago.'
+export function ticketAlConfirmarPago(orden) {
+  if (!orden) return false
+  const pasaARecoger = orden.estado === 'en_espera' || !!orden.enviada_cocina_at
+  return pasaARecoger && orden.estado_cobro !== 'cobrada'
+}
+
 // Botón de reimprimir ticket en listados de órdenes. El vendedor solo
 // reimprime las órdenes que tomó él: en las ajenas no recibe importes y el
 // ticket saldría en Q0.00. Los demás roles, cualquier orden.
 export function puedeReimprimir(usuario, orden) {
-  if (!usuario?.rol) return false
+  if (!usuario?.rol || ticketAlConfirmarPago(orden)) return false
   if (!tieneRol(usuario, ROLES_SOLO_IMPORTES_PROPIOS)) return true
   return orden?.tomada_por != null && orden.tomada_por === usuario.user_id
 }

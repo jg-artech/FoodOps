@@ -94,7 +94,12 @@
           </p>
         </div>
         <div class="flex flex-col gap-3">
-          <button v-if="!retenida" type="button" @click="impresion.imprimir(enviada)" :disabled="impresion.enviando"
+          <!-- En efectivo el ticket sale al confirmar el pago (2026-12-19) -->
+          <p v-if="!retenida && ticketAlConfirmarPago(enviada)"
+            class="text-sm font-semibold text-gray-600 bg-gray-50 border border-gray-200 rounded-xl px-3 py-3 text-center">
+            {{ TEXTO_TICKET_AL_CONFIRMAR }}
+          </p>
+          <button v-else-if="!retenida" type="button" @click="impresion.imprimir(enviada)" :disabled="impresion.enviando"
             class="bg-gray-800 hover:bg-gray-900 text-white font-bold py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-60">
             🖨️ Imprimir ticket
           </button>
@@ -112,7 +117,9 @@
 <script setup>
 // Cobro de una orden en espera cuando el cliente llega (migración 023):
 // método de pago, "paga con" en efectivo y POST /enviar-cocina. Desde ahí la
-// orden sigue el flujo de siempre; el ticket se imprime como en Nueva orden.
+// orden sigue el flujo de siempre. Con tarjeta o transferencia el ticket se
+// imprime como en Nueva orden; en efectivo sale cuando el responsable
+// confirma el pago (2026-12-19).
 import { computed, onUnmounted, reactive, ref } from 'vue'
 import { useAuthStore } from '@/store/index'
 import api from '@/services/api'
@@ -120,6 +127,7 @@ import { normalizarError } from '@/services/impresion.js'
 import { formatQ } from '@/utils/moneda.js'
 import { cuerpoEnvio, errorEnvio, metodosPara, vueltoEnvio } from '@/utils/ordenEnEspera.js'
 import { useImpresionTicket } from '@/utils/impresionTicket.js'
+import { TEXTO_TICKET_AL_CONFIRMAR, ticketAlConfirmarPago } from '@/permisos.js'
 import EstadoImpresionTicket from '@/components/EstadoImpresionTicket.vue'
 
 const props = defineProps({

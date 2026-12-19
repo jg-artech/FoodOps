@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { puedeReimprimir } from '../src/permisos.js'
+import { puedeReimprimir, ticketAlConfirmarPago } from '../src/permisos.js'
 
 const vendedor = { user_id: 10, rol: 'tomador_orden', punto_id: 8 }
 const otroVendedor = { user_id: 11, rol: 'tomador_orden', punto_id: 8 }
@@ -88,4 +88,31 @@ test('domicilio en efectivo se libera sin cobro; para llevar y domicilio con tar
   assert.equal(cobraAlEntregar({ metodo_pago: 'efectivo', es_domicilio: true }), true)
   assert.equal(cobraAlEntregar({ metodo_pago: 'efectivo', es_domicilio: false }), false)
   assert.equal(cobraAlEntregar(null), false)
+})
+
+// Decisión de Jorge (2026-12-19): una orden de un cliente que pasa a recoger
+// no se imprime hasta que el responsable confirma el pago. La de domicilio,
+// sí: quien la tomó imprime su ticket.
+test('pasa a recoger sin pago confirmado: nadie imprime el ticket; domicilio sí', () => {
+  const domicilio = { id: 4, tomada_por: 10, punto_id: 8, es_domicilio: true, estado: 'preparando', estado_cobro: 'pendiente_recibir' }
+  const recoger = { id: 5, tomada_por: 10, punto_id: 8, estado: 'pendiente', estado_cobro: 'pendiente_recibir', enviada_cocina_at: '2026-12-19 18:00:00' }
+  const enEspera = { id: 6, tomada_por: 10, punto_id: 8, estado: 'en_espera', estado_cobro: 'en_espera' }
+  const paraLlevar = { id: 7, tomada_por: 10, punto_id: 8, estado: 'pendiente', estado_cobro: 'pendiente_recibir' }
+  for (const orden of [recoger, enEspera]) {
+    assert.equal(ticketAlConfirmarPago(orden), true)
+    assert.equal(puedeReimprimir(vendedor, orden), false)
+    assert.equal(puedeReimprimir(responsable, orden), false)
+  }
+  // Domicilio y para llevar no cambian: quien la tomó imprime.
+  for (const orden of [domicilio, paraLlevar]) {
+    assert.equal(ticketAlConfirmarPago(orden), false)
+    assert.equal(puedeReimprimir(vendedor, orden), true)
+  }
+  // Ya cobrada (efectivo confirmado, tarjeta o transferencia), se imprime.
+  for (const orden of [recoger]) {
+    const cobrada = { ...orden, estado_cobro: 'cobrada' }
+    assert.equal(ticketAlConfirmarPago(cobrada), false)
+    assert.equal(puedeReimprimir(vendedor, cobrada), true)
+  }
+  assert.equal(ticketAlConfirmarPago(null), false)
 })

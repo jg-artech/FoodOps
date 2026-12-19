@@ -440,6 +440,33 @@ def test_pagada_con_tarjeta_queda_en_espera_hasta_que_el_responsable_la_envia(ap
     assert _liberar(api, t["resp"], oid).status_code == 409
 
 
+def test_pasa_a_recoger_en_efectivo_imprime_solo_al_confirmar(api, S, tienda_imp, producto):
+    """Decisión de Jorge (2026-12-19): el vendedor que la cobra no imprime su
+    ticket; sale una sola vez cuando el responsable confirma el efectivo."""
+    t = tienda_imp
+    oid = _en_espera(api, t, producto)
+    assert _enviar(api, t["vendedor"], oid, "efectivo", "200.00").status_code == 200
+    for quien in (t["vendedor"], t["resp"]):
+        r = api.post("/api/impresion/ticket", json={"orden_id": oid}, headers=_auth(quien))
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["codigo"] == "TICKET_AL_CONFIRMAR"
+    assert _trabajos(S, oid) == []
+
+    r = _entregar(api, t["vendedor"], [oid], 200)
+    assert r.status_code == 200, r.text
+    assert _resolver(api, t["resp"], r.json()["id"]).status_code == 200
+    assert [x.tipo for x in _trabajos(S, oid)] == ["ticket_vuelto"]
+
+
+def test_pasa_a_recoger_con_tarjeta_se_imprime_al_cobrar(api, S, tienda_imp, producto):
+    """Con tarjeta nace cobrada: no hay confirmación que espere."""
+    t = tienda_imp
+    oid = _en_espera(api, t, producto)
+    assert _enviar(api, t["vendedor2"], oid, "tarjeta").status_code == 200
+    r = api.post("/api/impresion/ticket", json={"orden_id": oid}, headers=_auth(t["vendedor2"]))
+    assert r.status_code == 201, r.text
+
+
 def test_no_se_libera_sin_cobrar(api, S, tienda, producto):
     t = tienda
     oid = _en_espera(api, t, producto)

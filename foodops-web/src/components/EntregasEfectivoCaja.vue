@@ -86,7 +86,7 @@
     <div v-if="!soloPendientes && vueltos.pendientes.length" class="bg-white rounded-xl border-2 border-amber-300 p-4">
       <p class="font-bold text-gray-800 mb-1">🪙 Vueltos pendientes de preparar</p>
       <p class="text-xs text-gray-500 mb-2">
-        <template v-if="vueltos.impresora_activa">Se marcan preparados cuando sale el ticket de vuelto.</template>
+        <template v-if="vueltos.impresora_activa">Se marcan preparados cuando sale el ticket de vuelto. Los de domicilio se marcan a mano, sin ticket.</template>
         <template v-else>Esta tienda no tiene impresora: marca cada vuelto cuando lo tengas listo.</template>
       </p>
       <ul class="divide-y divide-gray-100">
@@ -103,7 +103,8 @@
           <span v-if="vueltos.impresora_activa && v.estado === 'en_espera'" class="text-xs text-violet-700 font-semibold text-right">
             ⏰ Sale al enviarla<br>a cocina
           </span>
-          <button v-else-if="vueltos.impresora_activa" @click="accionVuelto(v, 'reintentar')"
+          <!-- Domicilio que salió sin cobro: su vuelto se marca a mano, sin ticket (2026-12-19) -->
+          <button v-else-if="vueltos.impresora_activa && !v.preparar_a_mano" @click="accionVuelto(v, 'reintentar')"
             :disabled="ocupado === `v${v.id}` || ticketEnCola(v)"
             class="bg-gray-800 hover:bg-gray-900 text-white text-xs font-bold px-3 py-2 rounded-lg disabled:opacity-40">
             Reintentar
