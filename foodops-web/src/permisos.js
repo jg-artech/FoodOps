@@ -71,6 +71,12 @@ export const ROLES_MARCAR_ENTREGADO = ['repartidor', ...ROLES_MARCAR_LISTO]
 export const ROLES_SOLO_POS = ['tomador_orden']
 export const RUTAS_SOLO_POS = ['/pos', '/pos/nueva-orden', '/pos/ordenes']
 
+// Repartidor (2026-12-19, decisión de Jorge): solo ve su pantalla, donde
+// entrega al responsable el efectivo de las órdenes a domicilio
+// (router_entregas_efectivo.py: ROL_REPARTIDOR).
+export const ROLES_SOLO_REPARTO = ['repartidor']
+export const RUTAS_SOLO_REPARTO = ['/reparto']
+
 // router_caja.py / router_stock.py: _ROLES_TIENDA (caja, gastos, inventario).
 export const ROLES_CAJA = ['resp_tienda', 'gerente_general', 'admin']
 
@@ -113,6 +119,7 @@ export function puedeReimprimir(usuario, orden) {
 
 // Pantalla de inicio según el rol.
 export function rutaInicio(usuario) {
+  if (tieneRol(usuario, ROLES_SOLO_REPARTO)) return '/reparto'
   return tieneRol(usuario, ROLES_SOLO_POS) ? '/pos' : '/dashboard'
 }
 

@@ -155,8 +155,13 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="v in vendedores" :key="v.vendedor_id" class="border-t border-gray-100 text-right tabular-nums">
-              <td class="text-left py-1.5 text-gray-700">{{ v.vendedor_nombre || `Usuario ${v.vendedor_id}` }}</td>
+            <tr v-for="v in vendedores" :key="v.vendedor_id ?? 'calle'" class="border-t border-gray-100 text-right tabular-nums"
+              :class="v.en_la_calle ? 'bg-sky-50' : ''">
+              <td class="text-left py-1.5 text-gray-700">
+                {{ v.vendedor_nombre || `Usuario ${v.vendedor_id}` }}
+                <!-- Domicilio: lo trae el piloto y lo entrega el repartidor (2026-12-19). -->
+                <span v-if="v.en_la_calle" class="block text-xs text-sky-700">{{ v.ordenes_en_mano }} orden(es), las entrega el repartidor</span>
+              </td>
               <td>{{ formatQ(v.en_mano) }}</td>
               <td :class="v.pendiente_confirmar > 0 ? 'text-amber-600 font-semibold' : ''">{{ formatQ(v.pendiente_confirmar) }}</td>
               <td>{{ formatQ(v.entregado_confirmado) }}</td>

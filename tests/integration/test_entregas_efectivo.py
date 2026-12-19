@@ -95,6 +95,7 @@ def _crear_tienda(S, empresa, *, impresora=False, cajon=False, caja=True):
     t["resp"] = _usuario(s, empresa, p.id, UserRol.RESP_TIENDA)
     t["gerente_punto"] = _usuario(s, empresa, p.id, UserRol.GERENTE_PUNTO)
     t["cocinero"] = _usuario(s, empresa, p.id, UserRol.COCINERO)
+    t["repartidor"] = _usuario(s, empresa, p.id, UserRol.REPARTIDOR)
     t["admin"] = _usuario(s, empresa, p.id, UserRol.ADMIN)
     t["gerente_general"] = _usuario(s, empresa, None, UserRol.GERENTE_GENERAL)
     pc = PersonalCocina(punto_id=p.id, nombre="Cocinera Ana")

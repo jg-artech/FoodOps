@@ -8,7 +8,15 @@ entrega: sus órdenes pasan a COBRADA y prepara el vuelto de cada una.
 
 - Efectivo en mano del vendedor: suma de recibido de sus órdenes en efectivo
   PENDIENTE_RECIBIR, sin canceladas, que no están en una entrega activa
-  (pendiente o confirmada). No depende de la fecha.
+  (pendiente o confirmada). No depende de la fecha. Las de domicilio no
+  cuentan: ese efectivo lo cobra el piloto y lo entrega el repartidor.
+- Repartidor (2026-12-19, decisión de Jorge): entrega al cajero el efectivo
+  de las órdenes a domicilio de su tienda que ya salieron de cocina (LISTO o
+  ENTREGADO), las haya tomado quien sea. Es el único que entrega efectivo de
+  domicilio; el vendedor solo entrega lo suyo que no es a domicilio. Al
+  confirmar su entrega, cada orden queda con el vuelto entregado y pasa a
+  ENTREGADO: si el piloto volvió con el efectivo, ya entregó la orden y el
+  vuelto.
 - Recibido de una orden: dinero_recibido; si el vendedor no lo escribió, el
   total (y vuelto 0). El vuelto es el que quedó guardado en la orden.
 - La entrega guarda sus órdenes (entrega_ordenes) y monto_declarado, que
@@ -51,6 +59,7 @@ from foodops.db.models import (
     TRABAJO_ESTADO_IMPRIMIENDO,
     TRABAJO_ESTADO_PENDIENTE,
     TRABAJO_TIPO_TICKET_VUELTO,
+    VUELTO_ENTREGADO,
     VUELTO_PREPARADO,
     VUELTO_PREPARADO_MANUAL,
     MetodoPago,
@@ -77,6 +86,10 @@ router = APIRouter(prefix="/api/caja", tags=["entregas-efectivo"])
 
 # Registra y consulta su propio efectivo: cualquiera que pueda tomar órdenes.
 _ROLES_VENDEDOR = _ROLES_OPERACION
+# Entrega el efectivo de las órdenes a domicilio de su tienda (2026-12-19).
+ROL_REPARTIDOR = "repartidor"
+# Una orden a domicilio la ve el repartidor cuando ya salió de cocina.
+_ESTADOS_EN_LA_CALLE = (OrdenEstado.LISTO, OrdenEstado.ENTREGADO)
 # Confirma o rechaza entregas, prepara vueltos y ve el efectivo de todos.
 _ROLES_CAJERO = _ROLES_CONFIRMAR_COBRO
 
@@ -89,6 +102,10 @@ def _dec(valor) -> Decimal:
 
 def _es_cajero(current_user: TokenData) -> bool:
     return current_user.rol in _ROLES_CAJERO
+
+
+def _es_repartidor(current_user: TokenData) -> bool:
+    return current_user.rol == ROL_REPARTIDOR
 
 
 def recibido_de(o: Orden) -> Decimal:
@@ -112,13 +129,28 @@ def _en_entrega_activa():
 
 
 def _filtro_en_mano(punto_id: int):
-    """Órdenes en efectivo que el vendedor todavía tiene en la mano."""
+    """Órdenes en efectivo que el vendedor todavía tiene en la mano. Las de
+    domicilio no: su efectivo lo trae el piloto (_filtro_en_la_calle)."""
     return (
         Orden.punto_id == punto_id,
         Orden.metodo_pago == MetodoPago.EFECTIVO,
         Orden.estado != OrdenEstado.CANCELADO,
         Orden.estado_cobro == ESTADO_COBRO_PENDIENTE,
         Orden.tomada_por.is_not(None),
+        Orden.es_domicilio.is_not(True),
+        ~_en_entrega_activa(),
+    )
+
+
+def _filtro_en_la_calle(punto_id: int):
+    """Órdenes a domicilio en efectivo que ya salieron de cocina y cuyo
+    efectivo todavía no entrega el repartidor, las haya tomado quien sea."""
+    return (
+        Orden.punto_id == punto_id,
+        Orden.metodo_pago == MetodoPago.EFECTIVO,
+        Orden.es_domicilio.is_(True),
+        Orden.estado.in_(_ESTADOS_EN_LA_CALLE),
+        Orden.estado_cobro == ESTADO_COBRO_PENDIENTE,
         ~_en_entrega_activa(),
     )
 
@@ -155,6 +187,8 @@ def _orden_corta(o: Orden, recibido: Optional[Decimal] = None) -> dict:
         "vuelto_monto": float(o.vuelto_monto) if o.vuelto_monto is not None else None,
         # Domicilio en efectivo: el dinero lo trae el piloto al volver.
         "es_domicilio": bool(o.es_domicilio),
+        "cliente_direccion": o.cliente_direccion,
+        "tomada_por": o.tomada_por,
     }
 
 
@@ -202,6 +236,25 @@ def _efectivo_de(session, caja: CajaDiaria, vendedor_id: Optional[int] = None) -
             "diferencia": float(mano + pendiente),
         })
     filas.sort(key=lambda f: (-f["pendiente_confirmar"], -f["en_mano"], (f["vendedor_nombre"] or "").lower()))
+    if vendedor_id is None:
+        # Efectivo de domicilio que traen los pilotos: no es de ningún vendedor
+        # y el repartidor todavía no lo entrega (2026-12-19).
+        total, n = session.execute(
+            select(func.coalesce(func.sum(_recibido_sql()), 0), func.count(Orden.id))
+            .where(*_filtro_en_la_calle(caja.punto_id))
+        ).one()
+        if n:
+            filas.append({
+                "vendedor_id": None,
+                "vendedor_nombre": "🛵 Domicilio en la calle",
+                "ordenes_en_mano": n,
+                "en_mano": float(_dec(total)),
+                "pendiente_confirmar": 0.0,
+                "entregado_confirmado": 0.0,
+                "rechazado": 0.0,
+                "diferencia": float(_dec(total)),
+                "en_la_calle": True,
+            })
     return filas
 
 
@@ -247,6 +300,41 @@ def _caja_dict_corta(caja: Optional[CajaDiaria]) -> Optional[dict]:
     return {"id": caja.id, "fecha": caja.fecha.isoformat(), "estado": caja.estado}
 
 
+def _cerrar_domicilio_del_repartidor(session, o: Orden, usuario_id: int, ahora: datetime, entrega_id: int) -> dict:
+    """Entrega de un repartidor confirmada: el piloto volvió con el
+    efectivo, así que ya entregó la orden y su vuelto. El vuelto queda
+    entregado (aunque el cajero no lo hubiera marcado preparado) y la orden
+    pasa de LISTO a ENTREGADO (decisión de Jorge, 2026-12-19). Queda en
+    auditoría como ENTREGAR_DOMICILIO_REPARTIDOR."""
+    antes = {"estado": o.estado.value, "vuelto_estado": o.vuelto_estado}
+    if vuelto_de(o) > 0 and o.vuelto_estado != VUELTO_ENTREGADO:
+        if o.vuelto_preparado_at is None:
+            o.vuelto_preparado_at = ahora
+        o.vuelto_estado = VUELTO_ENTREGADO
+        o.vuelto_entregado_at = ahora
+    if o.estado == OrdenEstado.LISTO:
+        o.estado = OrdenEstado.ENTREGADO
+    despues = {"estado": o.estado.value, "vuelto_estado": o.vuelto_estado}
+    if despues != antes:
+        registrar_auditoria(
+            session,
+            accion="ENTREGAR_DOMICILIO_REPARTIDOR",
+            entidad="orden",
+            entidad_id=o.id,
+            usuario_id=usuario_id,
+            punto_id=o.punto_id,
+            detalle={
+                "numero_orden": o.numero_orden,
+                "entrega_id": entrega_id,
+                "vuelto_monto": float(o.vuelto_monto) if o.vuelto_monto is not None else None,
+                "responsable_cocina_id": o.responsable_cocina_id,
+                "antes": antes,
+                "despues": despues,
+            },
+        )
+    return despues
+
+
 def _encolar_ticket_seguro(session, orden: Orden, punto: PuntoVenta, usuario_id: int, *,
                            vendedor_nombre: Optional[str], reimpresion: bool) -> Optional[int]:
     """Encola un ticket_vuelto sin bloquear la operación: si falla, la orden
@@ -282,16 +370,23 @@ def _encolar_ticket_orden_seguro(session, orden: Orden, punto: PuntoVenta, usuar
 @router.get("/ordenes-por-entregar")
 def ordenes_por_entregar(current_user: TokenData = Depends(requiere_rol(*_ROLES_VENDEDOR))):
     """Las órdenes en efectivo del vendedor en sesión que aún tiene en la
-    mano, para elegir cuáles entrega."""
+    mano, para elegir cuáles entrega. Al repartidor, las de domicilio de su
+    tienda que ya salieron de cocina, con quién las tomó."""
     session = Session()
     try:
         punto_id = exigir_punto_propio(current_user)
+        if _es_repartidor(current_user):
+            filtro = _filtro_en_la_calle(punto_id)
+        else:
+            filtro = (*_filtro_en_mano(punto_id), Orden.tomada_por == current_user.user_id)
         ordenes = session.execute(
-            select(Orden)
-            .where(*_filtro_en_mano(punto_id), Orden.tomada_por == current_user.user_id)
-            .order_by(Orden.created_at, Orden.id)
+            select(Orden).where(*filtro).order_by(Orden.created_at, Orden.id)
         ).scalars().all()
         filas = [_orden_corta(o) for o in ordenes]
+        if _es_repartidor(current_user):
+            nombres = _nombres(session, [o.tomada_por for o in ordenes])
+            for f in filas:
+                f["tomada_por_nombre"] = nombres.get(f["tomada_por"])
         return {"ordenes": filas, "en_mano": float(sum((_dec(f["recibido"]) for f in filas), _dec(0)))}
     finally:
         session.close()
@@ -303,7 +398,9 @@ def registrar_entrega(
     current_user: TokenData = Depends(requiere_rol(*_ROLES_VENDEDOR)),
 ):
     """El vendedor en sesión entrega un lote de sus órdenes en efectivo.
-    monto_declarado debe igualar la suma de recibido de esas órdenes (422)."""
+    monto_declarado debe igualar la suma de recibido de esas órdenes (422).
+    Las de domicilio solo las entrega el repartidor, las haya tomado quien
+    sea, cuando ya salieron de cocina (2026-12-19)."""
     session = Session()
     try:
         exigir_rol_con_efectivo(current_user)
@@ -326,12 +423,28 @@ def registrar_entrega(
                 )
             ).scalars()
         )
+        repartidor = _es_repartidor(current_user)
         for oid in body.orden_ids:
             o = ordenes.get(oid)
             if o is None or o.punto_id != punto_id:
                 raise HTTPException(status_code=404, detail=f"Orden {oid} no encontrada")
-            if o.tomada_por != current_user.user_id:
-                raise HTTPException(status_code=403, detail=f"La orden {o.numero_orden} no es tuya")
+            if repartidor:
+                if not o.es_domicilio:
+                    raise HTTPException(
+                        status_code=403, detail=f"La orden {o.numero_orden} no es a domicilio: la entrega quien la tomó"
+                    )
+                if o.estado not in _ESTADOS_EN_LA_CALLE and o.estado != OrdenEstado.CANCELADO:
+                    raise HTTPException(
+                        status_code=409, detail=f"La orden {o.numero_orden} todavía no sale de cocina"
+                    )
+            else:
+                if o.es_domicilio:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"La orden {o.numero_orden} es a domicilio: su efectivo lo entrega el repartidor",
+                    )
+                if o.tomada_por != current_user.user_id:
+                    raise HTTPException(status_code=403, detail=f"La orden {o.numero_orden} no es tuya")
             if o.metodo_pago != MetodoPago.EFECTIVO:
                 raise HTTPException(status_code=422, detail=f"La orden {o.numero_orden} no es en efectivo")
             if o.estado == OrdenEstado.CANCELADO:
@@ -376,6 +489,7 @@ def registrar_entrega(
             detalle={
                 "caja_id": caja.id,
                 "monto_declarado": float(declarado),
+                "repartidor": repartidor,
                 "ordenes": [
                     {"id": oid, "numero_orden": ordenes[oid].numero_orden, "recibido": float(recibidos[oid])}
                     for oid in body.orden_ids
@@ -419,7 +533,8 @@ def resolver_entrega(
     ticket_vuelto (detalle de la orden más la leyenda VUELTO) si tiene
     vuelto, ticket detallado (tipo ticket) si no.
     También el ABRIR_CAJON de la entrega si la tienda tiene cajón. Nada de lo
-    de impresión bloquea la confirmación.
+    de impresión bloquea la confirmación. Si la entregó un repartidor, sus
+    órdenes a domicilio quedan con el vuelto entregado y en ENTREGADO.
     Rechazar: exige observación y libera las órdenes para otra entrega."""
     session = Session()
     try:
@@ -451,6 +566,8 @@ def resolver_entrega(
         ahora = datetime.utcnow()
         punto = session.get(PuntoVenta, entrega.punto_id)
         vendedor_nombre = _nombres(session, [entrega.vendedor_id]).get(entrega.vendedor_id)
+        quien_entrego = session.get(Usuario, entrega.vendedor_id)
+        de_repartidor = quien_entrego is not None and quien_entrego.rol.value == ROL_REPARTIDOR
 
         def resolver_como(estado):
             # Todo junto: el CHECK de resolución no admite estados a medias.
@@ -512,6 +629,9 @@ def resolver_entrega(
                         ticket_orden_id = _encolar_ticket_orden_seguro(session, o, punto, current_user.user_id)
                         if ticket_orden_id is not None:
                             tickets_orden.append(ticket_orden_id)
+                entregada = None
+                if de_repartidor and o.es_domicilio:
+                    entregada = _cerrar_domicilio_del_repartidor(session, o, current_user.user_id, ahora, entrega.id)
                 detalle_ordenes.append({
                     "id": o.id,
                     "numero_orden": o.numero_orden,
@@ -521,6 +641,7 @@ def resolver_entrega(
                     "concepto": _concepto_cobro(session, o),
                     "ticket_vuelto_id": trabajo_id,
                     "ticket_orden_id": ticket_orden_id,
+                    "entregada_por_repartidor": entregada,
                 })
             session.flush()
             encolar_cajon_por_entrega(session, entrega, current_user.user_id)

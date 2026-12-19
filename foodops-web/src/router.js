@@ -27,6 +27,7 @@ import CobrosPendientesView from '@/views/CobrosPendientesView.vue'
 import ReporteCierreView from '@/views/ReporteCierreView.vue'
 import HistorialCierresView from '@/views/HistorialCierresView.vue'
 import PersonalCocinaView from '@/views/PersonalCocinaView.vue'
+import RepartoView from '@/views/RepartoView.vue'
 import {
   ROLES_ADMINISTRAR_PERSONAL_COCINA,
   ROLES_CAJA,
@@ -34,7 +35,9 @@ import {
   ROLES_CONFIRMAR_COBRO,
   ROLES_GERENCIA,
   ROLES_SOLO_POS,
+  ROLES_SOLO_REPARTO,
   RUTAS_SOLO_POS,
+  RUTAS_SOLO_REPARTO,
   rutaInicio,
 } from '@/permisos.js'
 
@@ -56,6 +59,7 @@ const routes = [
   // pero no entra al resto de Configuración.
   { path: '/config/personal-cocina', component: PersonalCocinaView, meta: { requiresAuth: true, roles: ROLES_ADMINISTRAR_PERSONAL_COCINA } },
   { path: '/cocina', component: KitchenView, meta: { requiresAuth: true, noNav: true } },
+  { path: '/reparto', component: RepartoView, meta: { requiresAuth: true, roles: ROLES_SOLO_REPARTO } },
   { path: '/caja', component: CajaTiendaView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/inventario/:momento', component: InventarioView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
   { path: '/caja/gastos', component: GastosView, meta: { requiresAuth: true, roles: ROLES_CAJA } },
@@ -93,6 +97,10 @@ router.beforeEach((to, _from, next) => {
   // /dashboard y /cocina) lo devuelve a /pos antes de montar la pantalla.
   if (token && ROLES_SOLO_POS.includes(usuario?.rol) && !RUTAS_SOLO_POS.includes(to.path)) {
     return next('/pos')
+  }
+  // El repartidor solo ve su pantalla (2026-12-19).
+  if (token && ROLES_SOLO_REPARTO.includes(usuario?.rol) && !RUTAS_SOLO_REPARTO.includes(to.path)) {
+    return next('/reparto')
   }
   if (to.meta.roles && !to.meta.roles.includes(usuario?.rol)) return next(inicio)
   next()

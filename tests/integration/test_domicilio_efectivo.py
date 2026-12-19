@@ -193,8 +193,8 @@ def test_ciclo_completo_entregado_sin_cobro_y_luego_el_efectivo(api, S, tienda_i
     # La caja no cierra mientras el dinero no llegue.
     assert _bloqueos(api, t).get("ORDENES_PENDIENTES_RECIBIR") == 1
 
-    # Vuelve el piloto: el vendedor entrega Q200 y el cajero confirma.
-    eid = _entregar(api, t["vendedor"], [oid], 200).json()["id"]
+    # Vuelve el piloto: el repartidor entrega Q200 y el cajero confirma.
+    eid = _entregar(api, t["repartidor"], [oid], 200).json()["id"]
     r = _resolver(api, t["resp"], eid)
     assert r.status_code == 200, r.text
     o = _leer(S, Orden, oid)
@@ -219,28 +219,59 @@ def test_domicilio_sin_vuelto_no_imprime_al_listo_ni_al_confirmar(api, S, tienda
     assert _trabajos(S, oid) == []
     assert _leer(S, Orden, oid).vuelto_monto is None
     assert _estado(api, t["resp"], oid, "entregado").status_code == 200
-    eid = _entregar(api, t["vendedor"], [oid], 150).json()["id"]
+    eid = _entregar(api, t["repartidor"], [oid], 150).json()["id"]
     assert _resolver(api, t["resp"], eid).status_code == 200
     assert _trabajos(S, oid) == []
 
 
-def test_vuelto_sin_preparar_al_confirmar_se_marca_a_mano(api, S, tienda_imp):
-    """Si el efectivo se confirma antes de que el cajero marque el vuelto,
-    tampoco sale papel: el vuelto sigue en Caja para marcarlo a mano."""
+def test_al_confirmar_la_entrega_del_repartidor_queda_entregada(api, S, tienda_imp):
+    """Caso de la orden 211726 (prueba de Jorge, 2026-12-19): el cajero marcó
+    el vuelto preparado, el repartidor entregó el efectivo y el responsable lo
+    confirmó, pero la orden quedaba en LISTO con el vuelto en "Vueltos
+    preparados" y bloqueaba el cierre. Ahora queda entregada."""
     t = tienda_imp
-    oid = _orden(S, t, 150, 200, 50)
-    assert _estado(api, t["cocinero"], oid, "listo").status_code == 200
-    eid = _entregar(api, t["vendedor"], [oid], 200).json()["id"]
-    assert _resolver(api, t["resp"], eid).status_code == 200
-    assert _trabajos(S, oid) == []
-    o = _leer(S, Orden, oid)
-    assert o.estado_cobro == "cobrada" and o.vuelto_estado is None
-    pendientes = api.get(URL_VUELTOS, headers=_auth(t["resp"])).json()["pendientes"]
-    assert next(v for v in pendientes if v["id"] == oid)["preparar_a_mano"] is True
-    assert api.post(f"{URL_VUELTOS}/{oid}/reintentar", headers=_auth(t["resp"])).status_code == 409
+    oid = _orden(S, t, 35, 50, 15)
+    assert _estado(api, t["resp"], oid, "listo").status_code == 200
     r = api.put(f"{URL_VUELTOS}/{oid}/preparado-manual", headers=_auth(t["resp"]))
     assert r.status_code == 200, r.text
+    eid = _entregar(api, t["repartidor"], [oid], 50).json()["id"]
+    assert _resolver(api, t["resp"], eid).status_code == 200
+    o = _leer(S, Orden, oid)
+    assert o.estado == OrdenEstado.ENTREGADO and o.estado_cobro == "cobrada"
+    assert o.vuelto_estado == "entregado" and float(o.vuelto_monto) == 15
+    vueltos = api.get(URL_VUELTOS, headers=_auth(t["resp"])).json()
+    assert oid not in [v["id"] for v in vueltos["pendientes"] + vueltos["preparados"]]
+    bloqueos = _bloqueos(api, t)
+    assert "VUELTOS_SIN_ENTREGAR" not in bloqueos and "ORDENES_PENDIENTES_RECIBIR" not in bloqueos
+    s = S()
+    log = s.execute(select(AuditLog).where(
+        AuditLog.accion == "ENTREGAR_DOMICILIO_REPARTIDOR", AuditLog.entidad_id == str(oid))).scalars().all()
+    s.close()
+    assert len(log) == 1
+    assert log[0].detalle["antes"] == {"estado": "listo", "vuelto_estado": "preparado_manual"}
+    assert log[0].detalle["despues"] == {"estado": "entregado", "vuelto_estado": "entregado"}
+    assert log[0].usuario_id == t["resp"]["user_id"] and log[0].detalle["entrega_id"] == eid
     assert _trabajos(S, oid) == []
+
+
+def test_rechazada_la_entrega_del_repartidor_la_orden_no_cambia(api, S, tienda_imp):
+    t = tienda_imp
+    oid = _orden(S, t, 35, 50, 15)
+    assert _estado(api, t["resp"], oid, "listo").status_code == 200
+    eid = _entregar(api, t["repartidor"], [oid], 50).json()["id"]
+    r = _resolver(api, t["resp"], eid, accion="rechazar", observacion="Faltan Q10")
+    assert r.status_code == 200, r.text
+    o = _leer(S, Orden, oid)
+    assert o.estado == OrdenEstado.LISTO and o.estado_cobro == "pendiente_recibir" and o.vuelto_estado is None
+
+
+def test_la_entrega_de_un_vendedor_no_cambia_el_estado(api, S, tienda_imp):
+    t = tienda_imp
+    llevar = _orden(S, t, 60, 100, 40, domicilio=False, estado=OrdenEstado.PREPARANDO)
+    eid = _entregar(api, t["vendedor"], [llevar], 100).json()["id"]
+    assert _resolver(api, t["resp"], eid).status_code == 200
+    o = _leer(S, Orden, llevar)
+    assert o.estado == OrdenEstado.PREPARANDO and o.vuelto_estado != "entregado"
 
 
 def test_liberada_antes_del_cambio_no_imprime_otra_vez_al_confirmar(api, S, tienda_imp):
@@ -253,7 +284,7 @@ def test_liberada_antes_del_cambio_no_imprime_otra_vez_al_confirmar(api, S, tien
                            orden_id=oid, motivo="salida_domicilio", solicitado_por=t["resp"]["user_id"]))
     s.commit()
     s.close()
-    eid = _entregar(api, t["vendedor"], [oid], 150).json()["id"]
+    eid = _entregar(api, t["repartidor"], [oid], 150).json()["id"]
     assert _resolver(api, t["resp"], eid).status_code == 200
     assert len(_trabajos(S, oid)) == 1
 
@@ -268,15 +299,42 @@ def test_volver_a_listo_no_imprime(api, S, tienda_imp):
     assert float(_leer(S, Orden, oid).vuelto_monto) == 50
 
 
-def test_domicilio_ya_cobrado_sigue_el_flujo_normal(api, S, tienda_imp):
+def test_el_efectivo_de_domicilio_lo_entrega_solo_el_repartidor(api, S, tienda_imp):
+    """Decisión de Jorge (2026-12-19): el vendedor ya no entrega el efectivo
+    de domicilio, y el repartidor solo el de las que ya salieron de cocina."""
     t = tienda_imp
     oid = _orden(S, t, 150, 200, 50)
-    eid = _entregar(api, t["vendedor"], [oid], 200).json()["id"]
-    assert _resolver(api, t["resp"], eid).status_code == 200
-    # El papel sale al confirmar, como siempre; LISTO no imprime otro.
-    assert [x.motivo for x in _trabajos(S, oid)] == [None]
+    r = _entregar(api, t["vendedor"], [oid], 200)
+    assert r.status_code == 409, r.text
+    assert "repartidor" in r.json()["detail"]
+    # Todavía en cocina: el piloto no pudo haberla entregado.
+    r = _entregar(api, t["repartidor"], [oid], 200)
+    assert r.status_code == 409, r.text
+    assert "no sale de cocina" in r.json()["detail"]
     assert _estado(api, t["cocinero"], oid, "listo").status_code == 200
-    assert len(_trabajos(S, oid)) == 1
+    r = _entregar(api, t["repartidor"], [oid], 200)
+    assert r.status_code == 200, r.text
+    assert r.json()["vendedor_id"] == t["repartidor"]["user_id"]
+    # Registrar la entrega no cambia la orden.
+    assert _leer(S, Orden, oid).estado == OrdenEstado.LISTO
+    # Nadie resuelve su propia entrega; el responsable la confirma.
+    assert _resolver(api, t["resp"], r.json()["id"]).status_code == 200
+    o = _leer(S, Orden, oid)
+    # El piloto volvió con el efectivo: la orden y el vuelto ya se entregaron
+    # (aunque el cajero no hubiera marcado el vuelto preparado).
+    assert o.estado_cobro == "cobrada" and o.estado == OrdenEstado.ENTREGADO
+    assert o.vuelto_estado == "entregado" and o.vuelto_entregado_at is not None
+    # Salió sin cobro: al confirmar no sale papel.
+    assert _trabajos(S, oid) == []
+
+
+def test_el_repartidor_solo_entrega_domicilio(api, S, tienda):
+    t = tienda
+    llevar = _orden(S, t, 60, 60, 0, domicilio=False, estado=OrdenEstado.LISTO)
+    r = _entregar(api, t["repartidor"], [llevar], 60)
+    assert r.status_code == 403, r.text
+    # Quien la tomó la entrega como siempre.
+    assert _entregar(api, t["vendedor"], [llevar], 60).status_code == 200
 
 
 def test_sin_impresora_el_vuelto_se_prepara_a_mano(api, S, tienda):
@@ -292,11 +350,48 @@ def test_sin_impresora_el_vuelto_se_prepara_a_mano(api, S, tienda):
     assert _bloqueos(api, t).get("VUELTOS_SIN_ENTREGAR") == 1
 
 
-def test_efectivo_en_mano_marca_el_domicilio(api, S, tienda):
+def test_el_repartidor_ve_las_de_domicilio_de_todos_y_el_vendedor_no(api, S, tienda):
+    """El repartidor ve las órdenes a domicilio que ya salieron de cocina,
+    las haya tomado quien sea; el vendedor ya no las ve en su efectivo."""
     t = tienda
-    dom = _orden(S, t, 150, 200, 50)
+    dom = _orden(S, t, 150, 200, 50, estado=OrdenEstado.LISTO)
+    entregada = _orden(S, t, 90, 100, 10, estado=OrdenEstado.ENTREGADO)
+    en_cocina = _orden(S, t, 80, 100, 20)
     llevar = _orden(S, t, 60, 60, 0, domicilio=False)
+    s = S()
+    ajena = s.get(Orden, entregada)
+    ajena.tomada_por = t["vendedor2"]["user_id"]
+    s.commit()
+    s.close()
+
     r = api.get("/api/caja/ordenes-por-entregar", headers=_auth(t["vendedor"]))
     assert r.status_code == 200, r.text
+    assert [o["id"] for o in r.json()["ordenes"]] == [llevar]
+    assert r.json()["en_mano"] == 60
+
+    r = api.get("/api/caja/ordenes-por-entregar", headers=_auth(t["repartidor"]))
+    assert r.status_code == 200, r.text
     por_id = {o["id"]: o for o in r.json()["ordenes"]}
-    assert por_id[dom]["es_domicilio"] is True and por_id[llevar]["es_domicilio"] is False
+    assert set(por_id) == {dom, entregada}
+    assert en_cocina not in por_id
+    assert por_id[dom]["cliente_direccion"] == "zona 18"
+    assert por_id[dom]["recibido"] == 200 and por_id[dom]["vuelto"] == 50
+    assert por_id[entregada]["tomada_por"] == t["vendedor2"]["user_id"]
+    assert por_id[entregada]["tomada_por_nombre"]
+    assert r.json()["en_mano"] == 300
+
+    # El cajero ve ese efectivo aparte, en la calle, hasta que el repartidor
+    # lo entrega.
+    filas = api.get("/api/caja/efectivo-por-vendedor", headers=_auth(t["resp"])).json()["vendedores"]
+    calle = [f for f in filas if f.get("en_la_calle")]
+    assert len(calle) == 1 and calle[0]["en_mano"] == 300 and calle[0]["ordenes_en_mano"] == 2
+    vendedor = next(f for f in filas if f["vendedor_id"] == t["vendedor"]["user_id"])
+    assert vendedor["en_mano"] == 60
+    assert _entregar(api, t["repartidor"], [dom, entregada], 300).status_code == 200
+    filas = api.get("/api/caja/efectivo-por-vendedor", headers=_auth(t["resp"])).json()["vendedores"]
+    assert not [f for f in filas if f.get("en_la_calle")]
+    rep = next(f for f in filas if f["vendedor_id"] == t["repartidor"]["user_id"])
+    assert rep["pendiente_confirmar"] == 300
+    # Ya en una entrega, el repartidor no las vuelve a ver.
+    r = api.get("/api/caja/ordenes-por-entregar", headers=_auth(t["repartidor"]))
+    assert r.json()["ordenes"] == []

@@ -1,6 +1,7 @@
 <template>
   <!-- Efectivo del vendedor (migración 019): sus órdenes en efectivo que aún
-       no entrega, para entregarlas en lote al cajero. -->
+       no entrega, para entregarlas en lote al cajero. Las de domicilio no
+       vienen: su efectivo lo entrega el repartidor (2026-12-19). -->
   <div v-if="caja || ordenes.length || entregas.length"
     class="bg-white border border-green-200 rounded-2xl p-4 mb-6 shadow-sm">
     <div class="flex items-center justify-between mb-3">
@@ -37,8 +38,6 @@
             </span>
             <span class="block text-xs text-gray-400">
               {{ hora(o.created_at) }}<template v-if="o.vuelto > 0"> · vuelto {{ formatQ(o.vuelto) }}</template>
-              <!-- Domicilio: entrégala cuando el piloto vuelva con el dinero. -->
-              <span v-if="o.es_domicilio" class="text-sky-700 font-semibold"> · 🛵 la trae el piloto</span>
             </span>
           </span>
           <span class="font-bold text-gray-800 tabular-nums">{{ formatQ(o.recibido) }}</span>

@@ -31,6 +31,7 @@ from foodops.db.models import (
     AutorizacionCargoUsada,
     Empresa,
     Orden,
+    OrdenEstado,
     OrdenItem,
     PuntoVenta,
     TransaccionVenta,
@@ -96,12 +97,14 @@ def tienda(S, empresa_id):
     s.flush()
     vendedor = _usuario(s, empresa_id, UserRol.TOMADOR_ORDEN, p.id)
     resp = _usuario(s, empresa_id, UserRol.RESP_TIENDA, p.id)
+    repartidor = _usuario(s, empresa_id, UserRol.REPARTIDOR, p.id)
     s.commit()
     out = {
         "id": p.id,
         "empresa_id": empresa_id,
         "vendedor": _cred(vendedor),
         "resp": _cred(resp),
+        "repartidor": _cred(repartidor),
         "resp_username": resp.username,
     }
     s.close()
@@ -608,6 +611,17 @@ def test_transaccion_con_orden_usa_total_costo_y_margen_del_servidor(api, tienda
     assert log.detalle["precio_venta_cliente"] == pytest.approx(91)
 
 
+def _cobrar_domicilio(api, tienda, S, orden_id, cajero):
+    """El efectivo de domicilio lo entrega el repartidor cuando la orden ya
+    salió de cocina (2026-12-19). Aquí no se prueba Cocina: la orden pasa a
+    LISTO directo en la base."""
+    s = S()
+    s.get(Orden, orden_id).estado = OrdenEstado.LISTO
+    s.commit()
+    s.close()
+    return lote.cobrar_por_lote(api, tienda["repartidor"], cajero, [orden_id])
+
+
 def test_cuadre_cuenta_el_total_del_servidor_aunque_el_cliente_mande_otro(api, tienda, S):
     from foodops.api.router_caja import _calcular_efectivo_esperado
     from foodops.db.models_caja import CajaDiaria
@@ -619,7 +633,7 @@ def test_cuadre_cuenta_el_total_del_servidor_aunque_el_cliente_mande_otro(api, t
     r = api.post("/api/ordenes/transacciones/", json=_transaccion(orden_id, "efectivo", precio_cliente=1),
                  headers=_auth(tienda["vendedor"]))
     assert r.status_code == 200, r.text
-    lote.cobrar_por_lote(api, tienda["vendedor"], tienda["resp"], [orden_id])
+    _cobrar_domicilio(api, tienda, S, orden_id, tienda["resp"])
 
     s = S()
     caja = s.query(CajaDiaria).filter_by(punto_id=tienda["id"], estado="abierta").one()
@@ -629,7 +643,7 @@ def test_cuadre_cuenta_el_total_del_servidor_aunque_el_cliente_mande_otro(api, t
 
 def _concepto_en_la_entrega(api, tienda, S, orden_id):
     lote.abrir_caja(api, tienda["resp"])
-    entrega = lote.cobrar_por_lote(api, tienda["vendedor"], tienda["resp"], [orden_id])
+    entrega = _cobrar_domicilio(api, tienda, S, orden_id, tienda["resp"])
     log = _auditoria(S, "CONFIRMAR_ENTREGA_EFECTIVO", entidad_id=str(entrega["id"]))[0]
     return log.detalle["ordenes"][0]["concepto"]
 
@@ -644,7 +658,7 @@ def test_confirmar_entrega_sin_cargo_audita_cargo_cero(api, tienda, S):
     assert _concepto_en_la_entrega(api, tienda, S, orden_id) == {"productos": 91.0, "cargo_entrega": 0.0}
 
 
-def test_cierre_de_caja_bloqueado_con_domicilio_con_cargo_sin_liquidar(api, tienda):
+def test_cierre_de_caja_bloqueado_con_domicilio_con_cargo_sin_liquidar(api, tienda, S):
     """Decisión: no se cierra la caja mientras haya órdenes sin liquidar,
     incluidas las de domicilio con cargo de entrega."""
     resp = tienda["resp"]
@@ -657,7 +671,7 @@ def test_cierre_de_caja_bloqueado_con_domicilio_con_cargo_sin_liquidar(api, tien
 
     # Liquidada la orden (entregada en lote y confirmada), ese motivo de
     # bloqueo desaparece.
-    lote.cobrar_por_lote(api, tienda["vendedor"], resp, [orden_id])
+    _cobrar_domicilio(api, tienda, S, orden_id, resp)
     r = api.post("/api/caja/cerrar", json={"efectivo_contado": 116}, headers=_auth(resp))
     assert "sin confirmar el cobro" not in str(r.json().get("detail", ""))
 

@@ -477,9 +477,10 @@ Al confirmar después la entrega del efectivo, `resolver_entrega()` no encola
 ningún papel para una orden a domicilio que ya está en LISTO o ENTREGADO
 (`domicilio_salio_sin_cobro()`), ni para una liberada antes del cambio, que
 ya tiene su papel `salida_domicilio` (`salida_domicilio_impresa()`). Si el
-vuelto no se marcó antes, sigue en Caja para marcarlo a mano. Un domicilio
-cuyo efectivo se confirma antes de LISTO imprime al confirmar, como cualquier
-entrega. El cierre sigue bloqueado mientras la orden esté pendiente de
+vuelto no se marcó antes, sigue en Caja para marcarlo a mano. Desde el rol
+repartidor (2026-12-19) el efectivo de domicilio solo lo entrega el
+repartidor y solo de órdenes que ya salieron de cocina, así que al confirmarlo
+nunca sale papel. El cierre sigue bloqueado mientras la orden esté pendiente de
 recibir. Para llevar no cambia. No requiere actualizar el agente.
 
 **Pasa a recoger: el ticket sale al confirmar el pago (2026-12-19).**

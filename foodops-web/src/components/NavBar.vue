@@ -81,7 +81,7 @@ import SelectorTienda from '@/components/SelectorTienda.vue'
 import { useAuthStore } from '@/store/index'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
-import { ROLES_ADMINISTRAR_PERSONAL_COCINA, ROLES_CAJA, ROLES_CONFIRMAR_COBRO, ROLES_GERENCIA, ROLES_SOLO_POS, rutaInicio, tieneRol } from '@/permisos.js'
+import { ROLES_ADMINISTRAR_PERSONAL_COCINA, ROLES_CAJA, ROLES_CONFIRMAR_COBRO, ROLES_GERENCIA, ROLES_SOLO_POS, ROLES_SOLO_REPARTO, rutaInicio, tieneRol } from '@/permisos.js'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -113,7 +113,8 @@ let pollCobros = null
 // Una sola lista para la barra de escritorio y el panel del menú. El
 // vendedor solo ve POS (el router además lo devuelve a /pos desde cualquier
 // otra ruta, y el backend le responde 403 en lo demás).
-const enlaces = computed(() => tieneRol(auth.user, ROLES_SOLO_POS) ? [{ to: '/pos', label: 'POS' }] : [
+const enlaces = computed(() => tieneRol(auth.user, ROLES_SOLO_REPARTO) ? [{ to: '/reparto', label: '🛵 Reparto' }]
+  : tieneRol(auth.user, ROLES_SOLO_POS) ? [{ to: '/pos', label: 'POS' }] : [
   { to: '/dashboard', label: 'Dashboard' },
   { to: '/pos', label: 'POS' },
   { to: '/ordenes', label: 'Órdenes' },
