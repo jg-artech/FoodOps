@@ -414,7 +414,10 @@ y debajo cada componente con su cantidad. El ticket del navegador
 componente es el mismo producto (mismo nombre sin importar mayúsculas,
 tildes, puntos, orden de las palabras ni `½` o `1/2`, y una unidad por cada
 una vendida), `agregar_componentes()` no lo pone en `componentes`: "1x ½ Lb
-Costilla" ya no lleva debajo "1 1/2 Lb Costilla". Vale para los fijos de la
+Costilla" ya no lleva debajo "1 1/2 Lb Costilla". Desde el 2026-12-19
+(orden 173447 de Centro) tampoco cuentan las palabras sueltas "de" y "del":
+"1x 1/2 de Pollo" ya no lleva debajo "1 1/2 Pollo"; "con" y "sin" sí
+cuentan. Vale para los fijos de la
 receta y para lo elegido; con otra cantidad ("Pollo Doble" que lleva 2) sí
 se imprime. Es solo el ticket del agente: la receta no cambia, el inventario
 se descuenta igual (sale de `producto_componentes` al registrar la venta) y

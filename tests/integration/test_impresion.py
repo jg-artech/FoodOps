@@ -1172,6 +1172,53 @@ def test_ticket_no_repite_el_producto_entre_sus_componentes(engine, ctx):
         s.close()
 
 
+def test_ticket_de_medio_pollo_no_repite_su_pollo(engine, ctx):
+    """Orden 173447 de Centro (2026-12-19): "1x 1/2 de Pollo" imprimía debajo
+    "1 1/2 Pollo". Al comparar los nombres no cuentan "de" ni "del"."""
+    from foodops.db.models_caja import ItemInventario
+    from foodops.db.models_stock import ProductoComponente, ProductoMenu
+    from foodops.domain.impresion import payload_ticket
+
+    sufijo = uuid.uuid4().hex[:8]
+    s = sessionmaker(bind=engine)()
+    try:
+        def item(nombre, n):
+            i = ItemInventario(nombre=nombre, tipo="vendible", unidad="porción", orden_conteo=n)
+            s.add(i)
+            s.flush()
+            return i
+
+        chirmol = item(f"Chirmol {sufijo}", 1)
+        pollo = item(f"1/2 Pollo {sufijo}", 2)
+        rusa = item(f"Rusa {sufijo}", 3)
+        combo = ProductoMenu(nombre=f"1/2 de Pollo {sufijo}", precio=50, categoria="combos")
+        s.add(combo)
+        s.flush()
+        s.add_all([
+            ProductoComponente(producto_menu_id=combo.id, item_inventario_id=chirmol.id, cantidad=1),
+            ProductoComponente(producto_menu_id=combo.id, item_inventario_id=pollo.id, cantidad=1),
+            ProductoComponente(producto_menu_id=combo.id, item_inventario_id=rusa.id, cantidad=1,
+                               elegible=True, grupo_elegible=1, nombre_grupo="Guarnición"),
+        ])
+        punto = s.get(PuntoVenta, ctx["tiendas"]["agente"])
+        orden = Orden(punto_id=punto.id, numero_orden=f"TEST-{sufijo}", metodo_pago=MetodoPago.EFECTIVO,
+                      total=50, estado=OrdenEstado.PENDIENTE, estado_cobro="pendiente_recibir")
+        s.add(orden)
+        s.flush()
+        s.add(OrdenItem(orden_id=orden.id, producto=f"{combo.nombre} (Rusa {sufijo} (porción))", cantidad=1,
+                        precio_unitario=50, subtotal=50))
+        s.flush()
+
+        (combo_d,) = payload_ticket(s, orden, punto)["orden"]["items"]
+        assert combo_d["componentes"] == [
+            {"nombre": f"Chirmol {sufijo}", "cantidad": "1"},
+            {"nombre": f"Rusa {sufijo}", "cantidad": "1"},
+        ]
+    finally:
+        s.rollback()
+        s.close()
+
+
 def test_ticket_junta_el_mismo_combo_con_elecciones_distintas(engine, ctx):
     """Pedido de Centro (2026-12-14): dos líneas del mismo combo, con bebida
     y guarniciones distintas, salen en el ticket como una sola línea con la

@@ -115,16 +115,20 @@ def _desglosar(nombre: str) -> tuple[str, list[tuple[str, int]]]:
 # Fracciones Unicode que se escriben distinto en el menú y en inventario
 # ("½ Lb Costilla" y "1/2 Lb Costilla").
 _FRACCIONES = str.maketrans({"½": " 1/2 ", "¼": " 1/4 ", "¾": " 3/4 ", "⅓": " 1/3 ", "⅔": " 2/3 ", "⅛": " 1/8 "})
+# Palabras que no cambian el producto: "1/2 de Pollo" es "1/2 Pollo" (orden
+# 173447 de Centro, 2026-12-19). "con" y "sin" sí cuentan.
+_PALABRAS_IGNORADAS = {"de", "del"}
 
 
 def clave_nombre(nombre: str) -> tuple:
     """Palabras del nombre sin mayúsculas, tildes ni puntos, en orden
-    alfabético, con las fracciones escritas como 1/2: "½ Lb Costilla",
-    "1/2 lb. costilla" y "Costilla 1/2 Lb" dan lo mismo; "Arroz con verdura"
-    y "Arroz", no."""
+    alfabético, con las fracciones escritas como 1/2 y sin "de" ni "del":
+    "½ Lb Costilla", "1/2 lb. costilla" y "Costilla 1/2 Lb" dan lo mismo, y
+    también "1/2 de Pollo" y "1/2 Pollo"; "Arroz con verdura" y "Arroz", no."""
     texto = unicodedata.normalize("NFKD", (nombre or "").translate(_FRACCIONES))
     texto = "".join(ch for ch in texto if not unicodedata.combining(ch)).lower()
-    return tuple(sorted(p.strip(".") for p in re.findall(r"[a-z0-9/.]+", texto) if p.strip(".")))
+    palabras = (p.strip(".") for p in re.findall(r"[a-z0-9/.]+", texto))
+    return tuple(sorted(p for p in palabras if p and p not in _PALABRAS_IGNORADAS))
 
 
 def repite_el_producto(componente: str, cantidad_por_unidad: float, clave_producto: tuple) -> bool:
