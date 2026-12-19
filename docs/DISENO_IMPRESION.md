@@ -415,7 +415,7 @@ componente es el mismo producto (mismo nombre sin importar mayúsculas,
 tildes, puntos, orden de las palabras ni `½` o `1/2`, y una unidad por cada
 una vendida), `agregar_componentes()` no lo pone en `componentes`: "1x ½ Lb
 Costilla" ya no lleva debajo "1 1/2 Lb Costilla". Desde el 2026-12-19
-(orden 173447 de Centro) tampoco cuentan las palabras sueltas "de" y "del":
+(orden 173447 de Centro; f157128) tampoco cuentan las palabras sueltas "de" y "del":
 "1x 1/2 de Pollo" ya no lleva debajo "1 1/2 Pollo"; "con" y "sin" sí
 cuentan. Vale para los fijos de la
 receta y para lo elegido; con otra cantidad ("Pollo Doble" que lleva 2) sí
