@@ -21,6 +21,24 @@
       </div>
     </div>
 
+    <!-- Aviso si no se pudo cargar (2026-12-20): sin él, el piloto veía "No
+         hay órdenes" o la lista vieja sin saber que no estaba al día. -->
+    <div v-if="errorCarga" role="alert"
+      class="mb-3 bg-red-50 border-2 border-red-300 text-red-800 rounded-2xl px-4 py-3">
+      <p class="font-bold">⚠️ No se pudieron cargar las órdenes</p>
+      <p class="text-sm mt-0.5">
+        Motivo: {{ errorCarga }}.
+        <template v-if="cargado">Lo que ves es de las {{ horaActualizado }} y puede no estar al día.</template>
+        <template v-else>Todavía no se ha podido ver ninguna orden.</template>
+        Se vuelve a intentar sola cada 15 segundos.
+      </p>
+      <button type="button" @click="reintentar" :disabled="cargando"
+        class="mt-2 bg-red-600 hover:bg-red-700 text-white font-bold px-4 py-2 rounded-xl text-sm disabled:opacity-50">
+        {{ cargando ? 'Cargando…' : '🔄 Reintentar' }}
+      </button>
+    </div>
+    <p v-else-if="cargado" class="mb-3 -mt-2 text-xs text-gray-400 text-right">Actualizado a las {{ horaActualizado }}</p>
+
     <ul v-if="rechazadas.length" class="mb-3 space-y-1 text-sm">
       <li v-for="e in rechazadas" :key="`obs-${e.id}`" class="bg-red-50 border border-red-200 text-red-700 rounded-xl px-3 py-2">
         El responsable rechazó tu entrega de las {{ hora(e.created_at) }}<template v-if="e.observacion">: {{ e.observacion }}</template>.
@@ -28,13 +46,17 @@
       </li>
     </ul>
 
-    <div v-if="!ordenes.length" class="bg-white border border-gray-200 rounded-2xl p-8 text-center text-gray-400">
+    <div v-if="!cargado && !errorCarga" class="bg-white border border-gray-200 rounded-2xl p-8 text-center text-gray-400">
+      <p class="font-semibold">Cargando órdenes…</p>
+    </div>
+
+    <div v-else-if="cargado && !ordenes.length" class="bg-white border border-gray-200 rounded-2xl p-8 text-center text-gray-400">
       <p class="text-4xl mb-2">🛵</p>
       <p class="font-semibold">No hay órdenes a domicilio por entregar</p>
       <p class="text-xs mt-1">Aparecen cuando Cocina las marca listas.</p>
     </div>
 
-    <ul v-else class="bg-white border border-gray-200 rounded-2xl divide-y divide-gray-100">
+    <ul v-else-if="ordenes.length" class="bg-white border border-gray-200 rounded-2xl divide-y divide-gray-100">
       <li v-for="o in ordenes" :key="o.id">
         <label class="flex items-start gap-3 px-4 py-3 cursor-pointer" :class="elegidas.includes(o.id) ? 'bg-green-50' : ''">
           <input type="checkbox" :checked="elegidas.includes(o.id)" @change="alternar(o.id)"
@@ -145,7 +167,7 @@ import { formatQ } from '@/utils/moneda.js'
 import {
   claseEstado, entregasPropias, etiquetaEstado, filaPropia, hora, numeroCorto, rechazosPorAtender, sumaRecibido,
 } from '@/utils/entregasEfectivo.js'
-import { alternarElegida, conservarElegidas, detalleAbierto, totalesEntregas } from '@/utils/reparto.js'
+import { alternarElegida, conservarElegidas, detalleAbierto, motivoErrorCarga, totalesEntregas } from '@/utils/reparto.js'
 
 const auth = useAuthStore()
 const VACIA = { entregado_confirmado: 0, pendiente_confirmar: 0 }
@@ -182,7 +204,19 @@ const error = ref('')
 const enviando = ref(false)
 let timer = null
 
+// Estado de la carga: si ya cargó alguna vez, a qué hora y por qué falló la
+// última vez.
+const cargado = ref(false)
+const cargando = ref(false)
+const errorCarga = ref('')
+const actualizadoEn = ref(null)
+const horaActualizado = computed(() =>
+  actualizadoEn.value
+    ? actualizadoEn.value.toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : '')
+
 async function cargar() {
+  cargando.value = true
   try {
     const [efectivo, porEntregar, lista] = await Promise.all([
       api.get('/api/caja/efectivo-por-vendedor'),
@@ -196,9 +230,25 @@ async function cargar() {
     // Las nuevas llegan sin marcar; las marcadas que siguen, se conservan.
     elegidas.value = conservarElegidas(elegidas.value, ordenes.value)
     entregas.value = entregasPropias(lista.data.entregas, userId)
-  } catch {
-    // Sin conexión: la lista no se actualiza; se reintenta en el siguiente ciclo.
+    cargado.value = true
+    errorCarga.value = ''
+    actualizadoEn.value = new Date()
+  } catch (e) {
+    // La lista se queda como estaba y se avisa; se reintenta en el siguiente ciclo.
+    errorCarga.value = motivoErrorCarga(e)
+  } finally {
+    cargando.value = false
   }
+}
+
+function reintentar() {
+  if (!cargando.value) cargar()
+}
+
+// Al volver a la pantalla (el celular se desbloquea o se cambia de app), se
+// recarga en seguida en vez de esperar al siguiente ciclo.
+function alVolver() {
+  if (document.visibilityState === 'visible') reintentar()
 }
 
 function alternar(id) {
@@ -238,6 +288,10 @@ async function enviar() {
 onMounted(() => {
   cargar()
   timer = setInterval(cargar, 15000)
+  document.addEventListener('visibilitychange', alVolver)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  clearInterval(timer)
+  document.removeEventListener('visibilitychange', alVolver)
+})
 </script>

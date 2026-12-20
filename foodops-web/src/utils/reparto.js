@@ -38,6 +38,19 @@ export function detalleAbierto(eleccion, entregas) {
   return n <= MAX_ORDENES_DETALLE_ABIERTO
 }
 
+// Motivo del aviso cuando la pantalla no logra cargar (2026-12-20, pedido de
+// Jorge): antes el error se tragaba y el piloto veía "No hay órdenes" o la
+// lista vieja sin saberlo. El 401 no llega aquí como aviso: el cliente de la
+// API cierra la sesión y lleva al login.
+export function motivoErrorCarga(err) {
+  const status = err?.response?.status
+  if (!status) return 'sin conexión con el sistema'
+  const detalle = err.response.data?.detail
+  if (typeof detalle === 'string' && detalle && status < 500) return detalle
+  if (status >= 500) return `el sistema no respondió (error ${status})`
+  return `error ${status}`
+}
+
 // Marcar o desmarcar una orden (botón de la fila).
 export function alternarElegida(elegidas, id) {
   return (elegidas || []).includes(id) ? elegidas.filter((x) => x !== id) : [...(elegidas || []), id]

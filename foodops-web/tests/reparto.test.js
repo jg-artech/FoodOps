@@ -59,3 +59,13 @@ test('el detalle se abre solo con la lista corta y respeta la elección', async 
   assert.equal(detalleAbierto(true, conOrdenes(20)), true)
   assert.equal(detalleAbierto(false, conOrdenes(1)), false)
 })
+
+test('motivo del aviso cuando Reparto no puede cargar', async () => {
+  const { motivoErrorCarga } = await import('../src/utils/reparto.js')
+  assert.equal(motivoErrorCarga(new Error('Network Error')), 'sin conexión con el sistema')
+  assert.equal(motivoErrorCarga({ response: { status: 502, data: '<html>' } }), 'el sistema no respondió (error 502)')
+  assert.equal(motivoErrorCarga({ response: { status: 500, data: { detail: 'Traceback…' } } }), 'el sistema no respondió (error 500)')
+  assert.equal(motivoErrorCarga({ response: { status: 403, data: { detail: 'No autorizado' } } }), 'No autorizado')
+  assert.equal(motivoErrorCarga({ response: { status: 404, data: {} } }), 'error 404')
+  assert.equal(motivoErrorCarga(undefined), 'sin conexión con el sistema')
+})
