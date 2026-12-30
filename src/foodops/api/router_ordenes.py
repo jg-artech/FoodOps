@@ -3,7 +3,7 @@ import logging
 from collections import Counter
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import ValidationError
@@ -523,9 +523,16 @@ def listar_ordenes(
     punto_id: Optional[int] = Query(default=None),
     estado_cobro: Optional[str] = Query(default=None),
     periodo: Optional[Literal["hoy", "todas"]] = Query(default=None),
+    estado: Optional[List[str]] = Query(default=None),
 ):
     """
     Listar órdenes del punto de venta del usuario autenticado.
+
+    estado (repetible, p. ej. ?estado=pendiente&estado=preparando): solo las
+    órdenes en esos estados; un valor desconocido da 422. Cocina pide solo
+    las suyas: sin filtro, el listado trae todas las órdenes de la tienda
+    desde el principio (3,656 y ~4 MB el 2026-12-29), y Cocina lo pedía cada
+    2 segundos hasta dejar al servidor sin memoria.
 
     periodo (pantalla de Órdenes): "hoy" = solo las de hoy en hora de
     Guatemala; "todas" = todas las fechas, solo para
@@ -557,6 +564,12 @@ def listar_ordenes(
         raise HTTPException(status_code=403, detail="No autorizado para esa tienda")
     if periodo == "todas" and current_user.rol not in ROLES_VER_ORDENES_TODAS_FECHAS:
         raise HTTPException(status_code=403, detail="No autorizado para ver órdenes de otras fechas")
+    estados_filtro = None
+    if estado:
+        try:
+            estados_filtro = {OrdenEstado(e) for e in estado}
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Estado de orden no válido")
 
     session = Session()
     try:
@@ -572,6 +585,8 @@ def listar_ordenes(
         # filtrar en el navegador.
         if estado_cobro is not None:
             stmt = stmt.where(Orden.estado_cobro == estado_cobro)
+        if estados_filtro:
+            stmt = stmt.where(Orden.estado.in_(estados_filtro))
         ordenes = session.execute(stmt).scalars().all()
 
         # Mapa de nombres de tienda: con "todas las tiendas" las órdenes
@@ -590,11 +605,20 @@ def listar_ordenes(
         datos_factura = _datos_factura_por_orden(session, [o.id for o in ordenes])
 
         solo_importes_propios = current_user.rol in ROLES_SOLO_IMPORTES_PROPIOS
+        # Los items de todas las órdenes en una sola consulta (antes, una
+        # por orden).
+        items_por_orden = {}
+        if ordenes:
+            for item in session.execute(
+                select(OrdenItem)
+                .where(OrdenItem.orden_id.in_([o.id for o in ordenes]))
+                .order_by(OrdenItem.id)
+            ).scalars():
+                items_por_orden.setdefault(item.orden_id, []).append(item)
+
         result = []
         for o in ordenes:
-            items = session.execute(
-                select(OrdenItem).where(OrdenItem.orden_id == o.id)
-            ).scalars().all()
+            items = items_por_orden.get(o.id, [])
             d = _orden_dict(
                 o, items,
                 tomada_por_nombre=nombres_por_usuario.get(o.tomada_por),

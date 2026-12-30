@@ -125,7 +125,11 @@ function actualizarHora() {
 
 async function fetchOrdenes() {
   try {
-    const { data } = await api.get('/api/ordenes/')
+    // Solo las de Cocina: sin filtro la API trae todas las órdenes de la
+    // tienda desde el principio (~4 MB cada 2 s dejó al servidor sin memoria
+    // el 2026-12-29). Se arma la URL a mano porque axios manda "estado[]=".
+    const filtro = new URLSearchParams([['estado', 'pendiente'], ['estado', 'preparando']])
+    const { data } = await api.get(`/api/ordenes/?${filtro}`)
     const activas = data.filter(o => ['pendiente', 'preparando'].includes(o.estado))
     // Ordenar: más antigua primero (FIFO)
     // Una orden que estuvo en espera (023) entra a la cola cuando se envía.
